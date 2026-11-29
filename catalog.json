@@ -245,6 +245,24 @@
         "vllm-ascend-ascendstore": "0d2c9f7cea2d1c9ea8a5bf83a9fd1508abe416aa",
         "article-series": "f813884e8075b08f894467de3172e946badae402"
       }
+    },
+    {
+      "slug": "qwen38-8k-c-stream59-bubbles",
+      "category": "performance",
+      "title": "8K-C · 第 0 层逐 chunk 空泡",
+      "summary": "对齐 8K-C 预填充 Stream 59 的两张截图，查看 12 个 chunk 的 13 段空泡、计时边界与代码归因。",
+      "tags": [
+        "vLLM",
+        "Ascend",
+        "Qwen",
+        "Profiling",
+        "GDN"
+      ],
+      "updated": "2026-11-29",
+      "source_revisions": {
+        "vllm-ascend": "6a101a827e8af0f0341b8578203427c88fb78395",
+        "vllm": "5df63a7203cdb9328d824a27b682e77c7b9928be"
+      }
     }
   ],
   "references": [
