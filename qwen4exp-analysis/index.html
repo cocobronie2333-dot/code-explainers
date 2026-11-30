@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#101114">
   <title>Qwen4Exp · 推理分析</title>
   <link rel="stylesheet" href="style.css?v=9a24a21cf0">
+  <link rel="stylesheet" href="prefill-resources.css?v=d35968f686">
   <script defer src="evidence.js"></script>
   <script defer src="app.js?v=ca0c1500"></script>
   <script defer src="memory.js?v=71a0f514a1"></script>
@@ -22,6 +23,8 @@
   <script defer src="gdn-pipeline.js?v=fab4d7da6d"></script>
   <script defer src="tensor-flow.js"></script>
   <script defer src="operator-diagram.js"></script>
+  <script defer src="prefill-resource-data.js?v=e849d3cc80"></script>
+  <script defer src="prefill-resources.js?v=31bd60e310"></script>
 </head>
 <body>
 <nav data-explainer-home aria-label="返回目录" style="max-width:1556px;margin:16px auto;padding:0 28px;font:13px/1.6 system-ui"><a href="../?category=code" style="color:inherit">← 代码讲解目录</a></nav>
@@ -38,6 +41,7 @@
       <a id="tab-performance" href="#performance" role="tab" aria-controls="performance" aria-selected="false" tabindex="-1"><span>04</span>纯 P / 纯 D 仿真</a>
       <a id="tab-ascend" href="#ascend" role="tab" aria-controls="ascend" aria-selected="false" tabindex="-1"><span>05</span>Ascend 950 实测</a>
       <a id="tab-pipeline" href="#pipeline" role="tab" aria-controls="pipeline" aria-selected="false" tabindex="-1"><span>06</span>算子流水</a>
+      <a id="tab-prefill-resources" href="#prefill-resources" role="tab" aria-controls="prefill-resources" aria-selected="false" tabindex="-1"><span>07</span>Prefill 算子资源</a>
     </div>
   </nav>
   <main id="main" class="wrap">
@@ -485,6 +489,49 @@
         <header class="panel-top"><div><h2>从算子回到模型路径</h2><p>用于在源码中定位时间窗里的关键事件。</p></div></header>
         <dl id="pipeline-paths" class="path-guide"></dl>
       </article>
+    </section>
+    <section id="prefill-resources" role="tabpanel" aria-labelledby="tab-prefill-resources" hidden>
+      <header class="hero compact resource-hero">
+        <div>
+          <p class="eyebrow">8K-C / PREFILL / L00 / DP0-TP0</p>
+          <h1>Prefill 算子资源</h1>
+          <p class="intro">按 Chunk 6 的调用顺序展示 Stream 59 和关联通信流的实测任务。</p>
+        </div>
+        <label>查看 chunk <select id="resource-chunk"></select></label>
+      </header>
+      <section class="panel resource-panel" aria-labelledby="resource-op-heading">
+        <header class="panel-top">
+          <div><h2 id="resource-op-heading">算子与资源</h2><p>每行 12 根柱对应 12 个 chunk，以该行最大耗时为满高。P50 统计已观测的任务，空档表示该 chunk 无匹配任务。</p></div>
+        </header>
+        <div class="resource-legend" aria-label="主要执行路径">
+          <span data-resource="cube">Cube / AIC 计算</span><span data-resource="vector">Vector / AIV 计算</span>
+          <span data-resource="move">内存搬运</span><span data-resource="comm">TP 通信</span>
+        </div>
+        <div id="resource-operators"></div>
+        <p class="resource-footnote">资源标签依据 trace 的 Task Type 和算子职责。此 Prefill trace 导出提供任务类型和耗时，缺少可逐算子核对的 MTE1 / MTE2 / MTE3 / Vector / Cube / Scalar / Fixpipe 计数。</p>
+      </section>
+      <section class="panel resource-panel" aria-labelledby="resource-gap-heading">
+        <header class="panel-top">
+          <div><h2 id="resource-gap-heading">13 段空泡</h2><p>量的是前一算子结束到后一算子开始。柱内显示后继 Host 发起前、发起后的时间，后者可含通信等待。</p></div>
+        </header>
+        <div class="resource-legend" aria-label="空泡耗时分解"><span data-resource="host">Host 发起前</span><span data-resource="posthost">Host 发起后</span></div>
+        <div id="resource-gaps"></div>
+        <p class="resource-footnote">入口空泡的 Host 窗口跨越 KV 准备路径，现有 trace 无法把耗时逐项分给具体 RPC。跨流搬运或通信可与空泡重叠。</p>
+      </section>
+      <details class="panel resource-panel" id="prefill-decode-resources">
+        <summary>历史对照 · 4 层 Decode B1–B80 的 PMU</summary>
+        <div class="resource-history">
+          <p>两台设备同名的四个 Type。逐流水线活动比例可以重叠，最高项只描述该采样的计数。</p>
+          <label>查看 Decode Batch <select id="resource-decode-batch"></select></label>
+          <div class="table-scroll" tabindex="0" aria-label="历史 Decode PMU">
+            <table>
+              <thead><tr><th>Type</th><th>设备</th><th>单次均值 · μs</th><th>PMU 覆盖</th><th>MTE1</th><th>MTE2</th><th>MTE3</th><th>Vector</th><th>Cube</th><th>Scalar</th><th>Fixpipe</th></tr></thead>
+              <tbody id="resource-decode-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      <p class="resource-footnote">来源为 8K-C 的 <code>l00-stream59-chunk-bubbles.html</code> 和同次 DP0-TP0 MindStudio Insight trace。图表按原报告的设备任务标识与通信窗口定位。</p>
     </section>
     <footer id="sources" class="sources">
       <div><h2>资料与来源</h2><p>模型配置、算子实现与验证证据。</p></div>

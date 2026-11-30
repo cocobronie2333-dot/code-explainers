@@ -1,0 +1,70 @@
+#prefill-resources {
+  --resource-cube: #c8b9ff;
+  --resource-vector: #89e3ce;
+  --resource-move: #89b8ef;
+  --resource-comm: #f5c987;
+  --resource-host: #c8b9ff;
+  --resource-posthost: #f5c987;
+}
+#prefill-resources [data-resource="cube"] { --resource-color: var(--resource-cube); }
+#prefill-resources [data-resource="vector"] { --resource-color: var(--resource-vector); }
+#prefill-resources [data-resource="move"] { --resource-color: var(--resource-move); }
+#prefill-resources [data-resource="comm"] { --resource-color: var(--resource-comm); }
+#prefill-resources [data-resource="host"] { --resource-color: var(--resource-host); }
+#prefill-resources [data-resource="posthost"] { --resource-color: var(--resource-posthost); }
+.resource-hero h1 { font-size: clamp(34px, 5vw, 60px); }
+.resource-hero label, .resource-history label {
+  display: flex; align-items: center; gap: 10px; flex: none; color: var(--muted); font-size: 13px; white-space: nowrap;
+}
+.resource-hero select, .resource-history select {
+  min-width: 112px; padding: 7px 10px; border: 1px solid var(--line);
+  border-radius: 6px; color: var(--text); background: var(--raised);
+}
+.resource-panel { margin-bottom: 16px; }
+.resource-legend { display: flex; flex-wrap: wrap; gap: 6px 21px; padding: 13px 20px; }
+.resource-legend span { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.resource-legend span::before { content: ""; width: 9px; height: 9px; border-radius: 2px; background: var(--resource-color); }
+.resource-stage { padding: 13px 20px; color: var(--lilac); font-size: 15px; background: var(--raised); }
+.resource-forward-line { margin: 18px 20px 8px; border: 0; border-top: 2px solid var(--lilac); }
+.resource-row, .resource-gap-row {
+  display: grid; align-items: center; gap: 12px 20px; padding: 11px 20px; border-bottom: 1px solid var(--line);
+}
+.resource-row { grid-template-columns: minmax(0, 1.5fr) minmax(125px, .85fr) minmax(175px, 1fr); }
+.resource-gap-row { grid-template-columns: minmax(0, 1.4fr) minmax(120px, 1fr) minmax(145px, .7fr); }
+.resource-row h3, .resource-gap-row h3 { font-size: 14px; overflow-wrap: anywhere; }
+.resource-op-detail, .resource-task, .resource-reading, .resource-gap-values small, .resource-op-label small {
+  color: var(--muted); font-size: 12px; overflow-wrap: anywhere;
+}
+.resource-task, .resource-reading, .resource-gap-values { font-family: var(--mono); }
+.resource-task { font-size: 11px; }
+.resource-op-label small { display: block; margin-top: 4px; }
+.resource-badge {
+  display: inline-block; padding: 3px 8px; border: 1px solid var(--resource-color);
+  border-radius: 5px; color: var(--resource-color); font-size: 12px;
+}
+.resource-mini-bars { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 3px; height: 24px; align-items: end; }
+.resource-mini-bars span {
+  height: var(--bar-height); min-height: 2px; background: var(--resource-color); opacity: .48; border-radius: 2px 2px 0 0;
+}
+.resource-mini-bars .resource-no-sample { background: var(--line); }
+.resource-mini-bars .resource-active-chunk { opacity: 1; outline: 1px solid var(--resource-color); outline-offset: 1px; }
+.resource-reading { display: flex; justify-content: space-between; gap: 5px 13px; flex-wrap: wrap; margin-top: 5px; }
+.resource-reading strong, .resource-gap-values strong { color: var(--text); }
+.resource-gap-values small { display: block; }
+.resource-gap-track { display: flex; height: 7px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.resource-gap-before { background: var(--resource-host); }
+.resource-gap-after { background: var(--resource-posthost); }
+.resource-footnote { padding: 13px 20px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.resource-panel > summary { padding: 16px 20px; font-weight: 650; cursor: pointer; }
+.resource-history { padding: 0 20px 16px; }
+.resource-history p { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+.resource-history .table-scroll { margin-top: 12px; }
+.resource-history th, .resource-history td { white-space: nowrap; }
+.resource-top-counter { color: var(--gold); font-weight: 700; }
+
+@media (max-width: 720px) {
+  .resource-hero { align-items: start; flex-direction: column; gap: 12px; }
+  .resource-row, .resource-gap-row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding-inline: 14px; }
+  .resource-mini-bars { height: 25px; }
+  .resource-op-label small { display: inline-block; margin-left: 8px; }
+}
