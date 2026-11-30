@@ -138,6 +138,9 @@ const src = {
   runner:["v","vllm/v1/worker/gpu/model_runner.py"],
   patch:["a","vllm_ascend/patch/worker/patch_model_runner.py"],
   hooks:["a","vllm_ascend/attention/utils.py"],
+  upstreamHooks:["v","vllm/model_executor/layers/attention/kv_transfer_utils.py"],
+  sfaAttention:["a","vllm_ascend/attention/sfa_v1.py"],
+  attentionFence:["a",transfer+"kv_pool/ascend_store/attention_fence.py"],
   guide:["a","docs/source/developer_guide/Design_Documents/disaggregated_prefill.md"],
   v1:[ "a",transfer+"kv_p2p/mooncake_connector.py"],
   hybrid:["a",transfer+"kv_p2p/mooncake_hybrid_connector.py"],
@@ -210,6 +213,17 @@ const startReceive = (detail,key="active",line=124,bindDetail="绑定当前 step
   startLoad(detail,key,line)
 ];
 const nextDecode = (d="D 在后续 step 执行模型前向，进入生成流程。") => exec("后续 step 开始 Decode",d);
+const ascendLayerSave = (detail="具体 Connector 根据角色和配置决定是否提交该层保存。",key="hooks",line=727) => [
+  call(MR,MR,"层末 · maybe_save_kv_layer_to_connector(layer_name, kv_cache)",
+    "Ascend 的层 forward 显式调用。以 SFA 为例，在 O projection 后、return output 前；只在启用 V1 transfer group 且本轮两种 metadata 均有效时继续。","sfaAttention",2485),
+  call(MR,CONNECTOR,"save_kv_layer(layer_name, kv_layer, attn_metadata)",
+    "辅助函数从全局 transfer group 取具体 Connector，并按层路由到支持该布局的子 Connector。save_kv_layer 是上游定义的接口。"+detail,key,line)
+];
+const sfaCacheWritten = (detail,key,line) => [
+  call(MR,MR,"scatter 后 · notify_kv_cache_written(layer_name)",
+    "SFA 在本层 main/indexer KV scatter 完成后、进入 Attention 计算窗口之前显式发出通知。","sfaAttention",2445),
+  call(MR,CONNECTOR,"on_kv_cache_written(layer_name)",detail,key,line)
+];
 const ov = {
   title:"通用生命周期", desc:"从 EngineCore 到 Worker：初始化、每轮前向、收尾，以及独立的零 token 和捕获路径。",
   note:"Ascend V2 继承上游 Runner 执行路径。图中的 pool() 是模型的池化输出方法，KV Cache Pool 则是独立的 KV 存取机制。",
@@ -222,9 +236,18 @@ const ov = {
       call(1,2,"pre_forward(scheduler_output, …)","在 eager、piecewise 或 FULL 图回放前调用。","runner",2155),
       call(2,3,"handle_preemptions() → bind metadata","包装层处理抢占、绑定本轮计划。逐层实现可以在绑定时准备任务。","active",87),
       call(2,2,"_build_load_kwargs()","暂存 scheduler output、请求索引、请求 ID、token 数和可选 attention metadata。无 input_batch 时返回空字典。","active",99),
-      data(2,3,"同步标志为真：_start_load_kv()","has_sync_kv_loads 为真时在前向前调用；未启动时保留参数，供 post_forward 使用。","active",94),
-      call(1,3,"前向 / 按需执行层内 hook","逐层 connector 可以等待当前层 KV 就绪，或在本层 KV 写入后提交保存。","hooks",691),
-      ...finish()),
+      data(2,3,"同步标志为真：_start_load_kv()","has_sync_kv_loads 为真时在前向前调用；未启动时保留参数，供 post_forward 使用。","active",94)),
+    section("单层 forward · Ascend 显式调用（SFA 示例）",
+      wait(MR,CONNECTOR,"wait_for_kv_layer_from_connector() → wait_for_layer_load()","Ascend 后端可在层内按需显式等待当前层 KV。","hooks",691),
+      ...sfaCacheWritten("仅转发给实现 on_kv_cache_written() 的 Connector；它可提前记录本层写入事件或派发传输。","hooks",730),
+      exec("当前层 Attention 计算 / O projection","KV 写入后的 Attention 计算和输出投影在本层 forward 内继续执行。"),
+      ...ascendLayerSave()),
+    section("单层 forward · 上游装饰器路径（另一种入口）",
+      call(MR,MR,"@maybe_transfer_kv_layer","上游用装饰器包围 Attention 算子。此处展示另一种调用入口，和上方 Ascend SFA 示例各自独立。","upstreamHooks",15),
+      wait(MR,CONNECTOR,"装饰器进入 · wait_for_layer_load(layer_name)","装饰器检查传输与元数据，调用具体 Connector 后再运行 Attention。","upstreamHooks",51),
+      call(MR,MR,"执行被包装的 Attention 算子","装饰器调用原函数，等原函数返回后才运行逐层保存钩子。","upstreamHooks",54),
+      call(MR,CONNECTOR,"装饰器退出 · save_kv_layer(...)","被包装函数返回后，装饰器直接调用上游 Connector 的逐层保存接口。","upstreamHooks",57)),
+    section("整轮目标模型 forward 返回",...finish()),
     section("收尾 / sample_tokens() 或 pool()",
       call(1,2,"post_forward(finished_req_ids, …)","生成在 sample_tokens() 中调用，PP 非末级也有自己的调用点。池化模型的入口是 pool()。","runner",2361),
       data(2,3,"有待提交参数：_start_load_kv()","仅当此前还有暂存参数时，补调底层 start_load_kv()。","active",136),
@@ -340,9 +363,14 @@ function pushVariant(legacy) {
         ...(legacy ? [call(CONNECTOR,WORKER,"prepare_layerwise_step()","初始化本轮逐层传输映射。","legacy",1790)] : [
           startLoad("P 在前向之前调用具体 connector。","moonConn",216),
           call(CONNECTOR,WORKER,"Worker.start_load_kv(metadata)","在模型前向之前安装本轮任务并启动或复用远端 layout 查询。","pushW",283)])),
-      section("Prefill 前向 / 每层 KV 写入后",
-        exec("Prefill 写入本层 KV","Attention 写入 P 的本层 cache，随后由 scatter hook 或层末 hook 提供保存事件。"),
-        call(MR,CONNECTOR,"层内 hook → save_kv_layer(...)","模型 attention hook 直接访问已注册的 WORKER 角色 connector。","hooks",710),
+      section("Prefill 单层 forward / scatter 与层末保存",
+        exec("本层 KV scatter 到 P 缓存","当前层写入 KV，后续执行 Attention 计算及输出投影。"),
+        ...(legacy ? [
+          ...sfaCacheWritten("旧版 MooncakeLayerwiseConnector 在 P 有本轮传输任务时，将通知转发给 Worker。","legacy",845),
+          call(CONNECTOR,WORKER,"Worker.on_kv_cache_written(layer_name)","预先记录 KV 写入事件。实际发送任务由层末 save_kv_layer 构建并提交。","legacy",1869)
+        ] : []),
+        exec("当前层 Attention 计算 / 输出投影","以下层末路径以 Ascend 显式调用 helper 的后端为例。"),
+        ...ascendLayerSave(legacy?"旧版 Connector 转交 Worker，后者优先使用已记录的 scatter 事件。":"V2 Push Connector 将本层名称转发给 Worker，由 Worker 记录可用范围和设备事件。",legacy?"legacy":"moonConn",legacy?854:301),
         call(CONNECTOR,WORKER,"Worker.save_kv_layer(...)","Worker 为已可读的源 KV 使用或记录设备 event。",w,legacy?1884:882),
         data(WORKER,IO,legacy?"send_queue.put(layer_send_task)":"_process_sending_requests(...) / 提交任务",
           legacy?"给发送线程提交逐层 SendTask。":"按 chunk、目标和可用 KV 范围生成 WRITE；共享层可由 _submit_shared_layer_writes() 提交。",w,legacy?2041:715),
@@ -424,10 +452,14 @@ pd.sfa = {
       wait(MR,CONNECTOR,"层内 gate → wait_for_layer_load(layer)","P 的门控用于保护即将覆写的物理 slot。","sfaConn",225),
       wait(CONNECTOR,WORKER,"Worker.wait_for_layer_send(layer_idx)","等待该层涉及的源 slot 不再被上一次 D READ 占用。","sfaW",1179),
       exec("本层 KV scatter 到 P HBM"),
-      call(MR,CONNECTOR,"on_kv_cache_written() / save_kv_layer()","scatter 后或层末，模型层 hook 通知 WORKER 角色 connector。","sfaConn",259),
-      call(CONNECTOR,WORKER,"Worker.on_kv_cache_written() / save_kv_layer()","没有早期通知的层由层末 hook 补交。","sfaW",1045),
-      data(WORKER,IO,"_enqueue_layer_send(...)","提交本层发送通知任务，供 MembPullSendingThread 消费。","sfaW",1125),
-      data(IO,PEER,"_process_send_task() → READ_READY_BATCH","这是控制通知。D 后续用 MemFabric 读取 P HBM。","sfaSend",340),
+      ...sfaCacheWritten("P 侧有本轮 metadata 时，SfaRemoteD2HConnector 将 scatter 通知传给 Producer Worker。","sfaConn",259),
+      call(CONNECTOR,WORKER,"Worker.on_kv_cache_written(layer_name)","符合 MemFabric 提前派发条件时，记录 scatter 完成并调用 _enqueue_layer_send()。","sfaW",1045),
+      data(WORKER,IO,"提前路径 · _enqueue_layer_send(...)","提交本层通知任务，可与后续 Attention 计算重叠。","sfaW",1071),
+      exec("当前层 Attention 计算 / O projection","在 SFA 的前向里，提前通知之后仍有 Attention 计算及 O projection。"),
+      ...ascendLayerSave("SFA P 的层末接口仍会转发给 Producer Worker。","sfaConn",244),
+      call(CONNECTOR,WORKER,"Worker.save_kv_layer(...)","已从 scatter 路径派发的层不会重复提交。其它需要传输的层在此补交。","sfaW",1073),
+      data(WORKER,IO,"仅未提前派发 · _enqueue_layer_send(...)","fallback 与 scatter 提前派发是同一层的两条入队路径。","sfaW",1122),
+      data(IO,PEER,"_process_send_task() → READ_READY_BATCH","线程消费提前路径或 fallback 的任务，通知 D 读取 P HBM。该操作可能与 P 的层内计算重叠。","sfaSend",340),
       result(PEER,IO,"READ_DONE → _drain_read_replies()","发送线程处理 D 的 READ_DONE / READ_FAILED，解除对应的源 slot 复用依赖。","sfaSend",509),
       ...finish(),post(),...collect(undefined,"sfaConn",208,[pdWorkerPoll("Worker.get_finished(...)","sfaW",711,"Producer 查询并清理本轮发送状态。")]),runnerOutput(),
       result(S,S,"request_finished() 清理发送跟踪","P 的 scheduler 清理提前结束时遗留的跟踪项；常规路径在最后 chunk 已处理。","sfaS",226))),
@@ -488,6 +520,8 @@ const bulkSave = (async=false) => [
   wait(WORKER,IO,"request_queue.join()","等待本轮 PUT 离开队列，防止下一 chunk 提前复用源页。","poolW",1711),
   ...collect("AscendStoreConnector 查询本轮发送、接收和失败状态。","poolConn",555,poolStatus({async})),runnerOutput()
 ];
+const bulkLayerSave = () => ascendLayerSave(
+  "这里是 Bulk 模式；AscendStoreConnector.save_kv_layer() 立即返回。实际 bulk PUT 在本轮的 wait_for_save() 中触发。","poolConn",500);
 const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes("KVPoolWorker","KVCacheStoreSendingThread"),
   poolRegistration(),
   section("查询、分配 / 命中本轮使用",
@@ -499,7 +533,7 @@ const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes("K
     data(WORKER,PEER,"Store.get(keys, addrs, sizes)","Worker 在当前调用中直接执行批量 GET，返回后处理错误目标页。","poolW",1662),
     result(PEER,WORKER,"GET 返回 / 目的块可用","流程按成功返回绘制。Worker 记录失败 block IDs 供上层处理。","poolW",1662),
     exec("同一 step 计算未命中后缀","同步 GET 路径返回后，MR 才运行前向，消费已加载前缀。"),
-    ...finish()),
+    ...bulkLayerSave(),...finish()),
   section("前向后 / 按角色写回",...bulkSave()));
 const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes("KVPoolWorker","KVCacheStoreRecvingThread / KVCacheStoreSendingThread"),
   poolRegistration(),
@@ -517,7 +551,7 @@ const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes("K
     dispatch("Scheduler 在请求可执行后派发新一轮计划。"),
     ...bind("绑定当前计算 step 的 metadata。"),
     exec("前缀就绪 → 计算未命中后缀","加载完成和模型前向分属不同的调度阶段。示例假设获取了后续执行预算。"),
-    ...finish(),...bulkSave(true)));
+    ...bulkLayerSave(),...finish(),...bulkSave(true)));
 const layerChart = chart("Layerwise · 在模型层边界 GET / PUT",poolLanes("LayerwiseKVPoolWorker","KVCacheStoreLayerRecvingThread / KVCacheStoreLayerSendingThread"),
   poolRegistration(true),
   section("每轮绑定 metadata / 建立逐层任务",
@@ -547,11 +581,18 @@ const layerChart = chart("Layerwise · 在模型层边界 GET / PUT",poolLanes("
     call(WORKER,WORKER,"仅 Block-key 末层 · _data_plane.finish_sessions()","正常路径释放最后 chunk 对应的会话引用。失败路径会按重试语义收口。","layersBlock",86),
     result(WORKER,CONNECTOR,"本层 wait_for_layer_load() 返回","若本层需要 load，Worker 等自己的 layer_load_finished_events，不等待所有预取层。","layersW",1779),
     call(CONNECTOR,WORKER,"可选 · wait_for_layer_load_ready(layer_name)","KVPP 在广播前只观察目标层的完成事件，不推进 current_layer。无对应任务时直接返回。","layersW",1691),
-    exec("运行当前层 Attention","读取已就绪的 KV，计算并写入当前层的 KV。")),
-  section("当前层写入后 / 提交 PUT",
-    call(MR,CONNECTOR,"层内 hook → save_kv_layer(...)","有保存权限时才转到 LayerwiseKVPoolWorker；逐层保存可能在 attention window 内提前派发。","poolConn",500),
-    call(CONNECTOR,WORKER,"LayerwiseKVPoolWorker.save_kv_layer(metadata)","常规路径记录 sync_save_events[layer]。已由 _submit_attention_save() 派发的层跳过重复提交。","layersW",1822),
-    data(WORKER,IO,"send_thread.add_request(layer_save_tasks[layer])","仅有实际任务时入队；没有任务时 Worker 直接标记该层保存事件完成。","layersW",1833),
+    exec("当前层 KV 写入","以下以 Ascend SFA forward 为例，KV scatter 完成后进入 Attention 计算窗口。")),
+  section("Attention 计算边界 / 可选提前保存",
+    call(MR,MR,"SFA · attention_transfer_window()",
+      "scatter 后的 notify_kv_cache_written() 是供支持 on_kv_cache_written 的 Connector 使用的通知。独立 AscendStore 的这条提前保存路径由 AttentionSaveGate 驱动。","sfaAttention",2450),
+    call(MR,WORKER,"条件：save gate → _submit_attention_save(layer_id)",
+      "Block-key hybrid 的适用非 recurrent 层且允许保存时，Worker 已在 wait_for_layer_load() 里注册 save gate 回调。计算边界记录 KV 就绪 event 后触发回调。","attentionFence",132),
+    data(WORKER,IO,"提前分支 · send_thread.add_request(tasks)","有数据才提前提交，并记录该层已派发。层末路径对此层跳过重复提交。","layersW",1559),
+    exec("运行当前层 Attention / O projection","读取就绪的 KV，并生成当前层输出。已提交的传输可以与计算重叠。")),
+  section("单层 forward 返回前 / 保存钩子",
+    ...ascendLayerSave("Layerwise 仅在可写且合适的层上转交 LayerwiseKVPoolWorker。","poolConn",500),
+    call(CONNECTOR,WORKER,"LayerwiseKVPoolWorker.save_kv_layer(metadata)","尚未提前保存的层在这里记录 sync_save_events[layer]；已提前派发的层跳过重复提交，仍推进层收尾。","layersW",1822),
+    data(WORKER,IO,"仅未提前派发 · send_thread.add_request(tasks)","有实际任务才入队；没有任务时 Worker 直接设置该层保存完成事件。","layersW",1833),
     call(IO,IO,"KVCacheStoreLayerSendingThread._handle_request()","线程按任务选择 Block-key range 或 GVA 分支。实际搬运前等待本层写入 NPU event。","layersIO",728),
     data(IO,PEER,"Block-key · batch_copy_put(...) → batch_commit(...)","每层写字节范围，到组的末层提交成功对象。","layersIO",663),
     data(IO,PEER,"GVA · _copy_gva_layers() → batch_write_finish(...)","批量拷贝成功后才发布需要提交的 key。此项与 Block-key 是两条分支。","layersIO",771),
