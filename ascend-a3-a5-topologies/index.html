@@ -1,0 +1,2301 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="交互查看昇腾 A3、A5 的硬件拓扑与数据流，以及 vLLM-Ascend 推理通信场景。">
+<title>昇腾 A3 与 A5｜硬件互联与推理通信</title>
+<style>
+  :root {
+    color-scheme: light;
+    font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: #edf1f4;
+    color: #15263b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible, a:focus-visible { outline: 3px solid #287bea; outline-offset: 3px; }
+  main { width: min(1440px, 100%); margin: auto; padding: 42px clamp(16px, 4vw, 60px) 22px; }
+  .page-header { margin-bottom: 25px; }
+  .platform {
+    display: inline-flex; align-items: center; gap: 9px; color: #235d8e; font-size: .9rem;
+    font-weight: 750; letter-spacing: .15em;
+  }
+  .platform::before { content: ""; width: 15px; height: 9px; background: #1766b1; }
+  h1 { font-size: clamp(2rem, 4.4vw, 3.5rem); line-height: 1.13; margin: 10px 0 9px; letter-spacing: -.028em; }
+  .page-header p { margin: 0; color: #475f75; line-height: 1.55; }
+  .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 13px; }
+  .tab {
+    text-align: left; padding: 12px clamp(9px, 1.5vw, 18px); min-width: 0;
+    border: 1px solid #cbd7e2; border-radius: 10px;
+    color: #1c3650; background: #f7f9fb; display: flex; gap: 12px; align-items: center;
+    justify-content: space-between;
+  }
+  .tab:hover { background: #e5eef8; }
+  .tab[aria-selected="true"] { color: #fff; background: #145da6; border-color: #145da6; }
+  .tab-name { font-weight: 730; }
+  .tab-level { font-size: .875rem; white-space: nowrap; color: #4a6278; }
+  .tab[aria-selected="true"] .tab-level { color: #e0edfb; }
+  .workbench {
+    display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(304px, 1fr);
+    grid-template-rows: auto 1fr; grid-template-areas: "graph paths" "graph details";
+    gap: 12px; align-items: start;
+  }
+  .graph { background: #101b2b; border: 1px solid #24374d; border-radius: 15px; color: #ecf4ff; min-width: 0; overflow: hidden; }
+  .graph { grid-area: graph; }
+  .graph-header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 14px 17px; border-bottom: 1px solid #2b4056;
+  }
+  .graph-header h2 { margin: 0; font-size: 1.0625rem; }
+  .graph-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+  .graph-filters button {
+    min-height: 34px; border: 1px solid transparent; padding: 5px 10px; border-radius: 6px;
+    color: #c5d6e7; background: transparent; font-size: .875rem;
+  }
+  .graph-filters button:hover { background: #20354a; }
+  .graph-filters button[aria-pressed="true"] { color: #fff; background: #29445e; border-color: #52728e; }
+  .graph-route { margin: 0; padding: 10px 17px; background: #182a3d; color: #e1ecf7; font-size: .875rem; border-bottom: 1px solid #2b4056; }
+  .graph-scroll {
+    background-color: #101b2b;
+    background-image: radial-gradient(circle, #3b587060 1px, transparent 1.2px);
+    background-size: 19px 19px; overflow-x: auto; overflow-y: hidden;
+    scrollbar-color: #56728b #101b2b;
+  }
+  .diagram-surface { position: relative; min-width: 680px; }
+  canvas { display: block; width: 100%; height: auto; aspect-ratio: 840 / var(--diagram-height, 454); }
+  #flow-diagram { position: absolute; inset: 0; pointer-events: none; }
+  .flow-controls { padding: 9px 17px; border-bottom: 1px solid #2b4056; background: #142438; }
+  .flow-caption { margin: 0; color: #d7e3ef; font-size: .875rem; line-height: 1.5; }
+  .flow-caption strong { display: block; color: #f0f6ff; }
+  .scroll-message { display: none; margin: 0; padding: 8px 17px 0; color: #c5d6e7; font-size: .8125rem; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 8px 17px; padding: 11px 17px 13px; margin: 0;
+    border-top: 1px solid #2b4056; list-style: none; color: #d7e3ef; font-size: .875rem;
+  }
+  .legend li { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { display: inline-block; width: 20px; border-top: 2px solid; color: #57dfcf; }
+  .legend .out { color: #ffb96e; border-top-style: dashed; }
+  .legend .host { color: #a3b7cc; }
+  .paths, .details { padding: 17px; border: 1px solid #d0dce7; border-radius: 15px; background: #fff; }
+  .paths { grid-area: paths; --route-color: #176459; --route-fill: #ddf5ef; min-width: 0; }
+  .paths[data-active="out"] { --route-color: #8b4918; --route-fill: #fff0dd; }
+  .paths[data-active="legacy"] { --route-color: #66489b; --route-fill: #f0eafa; }
+  .paths h2 { margin: 0 0 5px; font-size: 1.15rem; }
+  .paths p { margin: 0; color: #3c5369; font-size: .875rem; line-height: 1.5; }
+  .path-layers { position: relative; display: grid; gap: 16px; margin: 13px 0; }
+  .path-layer { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 6px; align-items: center; }
+  .path-layer h3 { font-size: .8125rem; margin: 0; color: #405b72; }
+  .path-nodes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
+  .path-node {
+    position: relative; z-index: 1; min-height: 34px; min-width: 0; white-space: nowrap; padding: 3px 1px;
+    border: 1px solid #cbd8e4; border-radius: 6px; background: #f2f6fa; color: #25435f;
+    font-size: .8125rem; font-weight: 720;
+  }
+  .path-node:hover { border-color: #376e9d; background: #e5eff8; }
+  .path-node[aria-pressed="true"] { background: var(--route-fill); color: var(--route-color); border-color: var(--route-color); }
+  .path-connector {
+    position: absolute; z-index: 2; pointer-events: none; height: 0; border-top: 2px solid var(--route-color);
+    transform-origin: left center; color: var(--route-color);
+  }
+  .paths[data-active="out"] .path-connector { border-top-style: dashed; }
+  .path-connector::after {
+    content: ""; position: absolute; right: 0; top: -4px; width: 5px; height: 5px;
+    border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg);
+  }
+  .path-result { border-top: 1px solid #e0e8ef; padding-top: 10px; }
+  .path-result strong { display: block; margin-bottom: 3px; font-size: .875rem; color: var(--route-color); }
+  .path-result strong[hidden] { display: none; }
+  .details { grid-area: details; padding: 18px 19px; }
+  .details h2 { font-size: 1.43rem; margin: 0 0 6px; line-height: 1.24; }
+  .details p { font-size: .9375rem; line-height: 1.6; margin: 0; color: #3c5369; }
+  .specs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 13px 0 0; gap: 7px; }
+  .specs div { padding: 8px 9px; border-radius: 7px; background: #edf4fb; }
+  .specs dt { color: #244c70; font-size: .8125rem; }
+  .specs dd { margin: 0; color: #103154; font-size: 1.02rem; line-height: 1.3; font-weight: 750; }
+  .plane-copy { margin: 13px 0 0; border-top: 1px solid #e0e8ef; padding: 11px 0 0; }
+  .plane-copy h3 { margin: 0 0 2px; font-size: .9375rem; color: #0e665e; }
+  .plane-copy.out-copy h3 { color: #8b4918; }
+  .plane-copy.host-copy h3 { color: #3b556e; }
+  .plane-copy h3 span { font-weight: 550; }
+  footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 20px; padding: 13px 1px 0; color: #4e6378; font-size: .8125rem; }
+  .sources { display: flex; flex-wrap: wrap; gap: 5px 13px; margin: 0; }
+  .sources a { color: #155995; text-underline-offset: 3px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .generation-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; }
+  .generation-link {
+    color: #155995; background: #f8fbfe; border: 1px solid #ccdbe8; border-radius: 7px;
+    padding: 6px 11px; font-size: .875rem; font-weight: 650; text-decoration: none;
+  }
+  .generation-link:hover { background: #e3eef9; }
+  .generation-links { display: flex; flex-wrap: wrap; gap: 7px; }
+  #a5, #vllm-comm { margin-top: 40px; padding-top: 28px; border-top: 1px solid #bacbd9; scroll-margin-top: 14px; }
+  #a5-title, #vllm-comm-title { font-size: clamp(1.85rem, 3.2vw, 2.8rem); line-height: 1.2; margin: 10px 0 9px; }
+  .comm-workbench {
+    display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(304px, 1fr);
+    grid-template-areas: "scene picker"; align-items: start; gap: 12px;
+  }
+  .comm-picker, .comm-scene, .comm-link-map {
+    min-width: 0; background: #fff; border: 1px solid #d0dce7; border-radius: 15px;
+  }
+  .comm-picker { grid-area: picker; padding: 17px; }
+  .comm-picker h3 { margin: 0 0 12px; font-size: 1.15rem; }
+  .comm-picker fieldset { border: 0; padding: 0; min-width: 0; margin: 0; }
+  .comm-picker fieldset + fieldset { border-top: 1px solid #e0e8ef; margin-top: 13px; padding-top: 10px; }
+  .comm-picker legend { padding: 0; color: #405b72; font-size: .875rem; font-weight: 700; }
+  .comm-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 7px; }
+  .comm-option {
+    padding: 7px; min-height: 39px; border: 1px solid #cbd8e4; border-radius: 6px;
+    background: #f2f6fa; color: #25435f; font-size: .875rem; font-weight: 670; text-align: left;
+  }
+  .comm-option:hover { border-color: #376e9d; background: #e5eff8; }
+  .comm-option[aria-pressed="true"] { background: #145da6; border-color: #145da6; color: #fff; }
+  .comm-scene { grid-area: scene; overflow: hidden; }
+  .comm-scene-header { padding: 17px 19px; }
+  .comm-scene-header h3 { margin: 0 0 5px; font-size: 1.4rem; }
+  .comm-scene-header p, .comm-link-map p { margin: 0; color: #3c5369; line-height: 1.6; }
+  .comm-diagram {
+    display: flex; align-items: stretch; justify-content: center; gap: 8px;
+    padding: 24px clamp(13px, 2vw, 24px); background: #101b2b; color: #e6f2ff;
+  }
+  .comm-node {
+    align-content: center; text-align: center; flex: 1 1 0; min-width: 0; max-width: 250px;
+    padding: 12px 7px; border: 1px solid #6485a4; border-radius: 8px; background: #192c42;
+  }
+  .comm-node strong, .comm-node span { display: block; }
+  .comm-node span { margin-top: 2px; color: #b7cfe8; font-size: .8125rem; line-height: 1.4; }
+  .comm-edge {
+    flex: 0 1 106px; min-width: 60px; display: grid; align-content: center; justify-items: center; gap: 2px;
+    color: #66dfcf; text-align: center; font-size: .8125rem; line-height: 1.35;
+  }
+  .comm-edge i { font-style: normal; font-size: 1.55rem; line-height: 1; }
+  .comm-diagram[data-tone="out"] .comm-edge { color: #ffbe80; }
+  .comm-diagram[data-tone="weight"] .comm-edge { color: #d5bbff; }
+  .comm-diagram[data-tone="control"] .comm-edge { color: #b5cfe9; }
+  .comm-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; gap: 9px; padding: 15px 19px; }
+  .comm-facts > div { min-width: 0; padding: 9px 11px; border-radius: 7px; background: #edf4fb; }
+  .comm-facts dt { color: #244c70; font-size: .8125rem; font-weight: 700; }
+  .comm-facts dd { margin: 3px 0 0; color: #243c54; font-size: .9375rem; line-height: 1.55; }
+  .comm-sources { flex-wrap: wrap; margin: 0; padding: 0 19px 15px; font-size: .8125rem; }
+  .comm-link-map { margin-top: 12px; padding: 15px 19px; }
+  .comm-link-map h3 { margin: 0 0 5px; font-size: 1.1rem; }
+  .comm-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; margin: 10px 0 0; }
+  .comm-links div { min-width: 0; border-top: 2px solid #bad6e8; padding-top: 7px; }
+  .comm-links div:nth-child(1) { border-color: #4cb5a6; }
+  .comm-links div:nth-child(2) { border-color: #da9a63; }
+  .comm-links dt { font-size: .9rem; font-weight: 750; }
+  .comm-links dd { margin: 4px 0 0; color: #3c5369; font-size: .9rem; line-height: 1.5; }
+  .comm-links a { color: #155995; text-underline-offset: 3px; }
+  .a3-workbench {
+    display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(304px, 1fr);
+    grid-template-rows: auto 1fr; grid-template-areas: "graph paths" "graph details";
+    gap: 12px; align-items: start;
+  }
+  .a3-workbench .details { display: block; }
+  .a3-canvas-wrap { position: relative; min-width: 650px; }
+  .a3-workbench canvas { aspect-ratio: 840 / 402; }
+  .diagram-hit-targets { position: absolute; inset: 0; pointer-events: none; }
+  .diagram-hit-target {
+    position: absolute; pointer-events: auto; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent;
+  }
+  .diagram-hit-target:hover { border-color: #59e1cb; background: #59e1cb22; }
+  .a5-view-levels[hidden] { display: none; }
+  .topology-node-choices {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+    padding: 5px 17px; border-bottom: 1px solid #2b4056;
+  }
+  .topology-node-choices[hidden] { display: none; }
+  .topology-node-choices strong { margin-right: 7px; font-size: .875rem; }
+  .a3-workbench .graph-header { border-bottom-color: #3a5066; }
+  .a3-legend .optics { color: #c4a2ff; border-top-style: dashed; }
+  .a3-steps { margin: 12px 0 0; padding-left: 1.2em; color: #3c5369; font-size: .875rem; line-height: 1.6; }
+  .a3-sources { margin-top: 9px; }
+  .a3-caption { min-height: 58px; padding: 8px 17px; background: #182a3d; color: #d7e3ef; border-bottom: 1px solid #2b4056; font-size: .875rem; }
+  .a3-caption strong { display: block; color: #f0f6ff; }
+  @media (max-width: 1100px) {
+    .comm-workbench { grid-template-columns: minmax(0, 1fr); grid-template-areas: "picker" "scene"; }
+    .comm-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
+    .comm-picker h3 { grid-column: 1 / -1; }
+    .comm-picker fieldset + fieldset { margin: 0; padding: 0; border: 0; }
+    .a3-workbench {
+      grid-template-columns: minmax(0, 1fr); grid-template-rows: auto;
+      grid-template-areas: "paths" "graph" "details";
+    }
+    .workbench {
+      grid-template-columns: minmax(0, 1fr); grid-template-rows: auto;
+      grid-template-areas: "paths" "graph" "details";
+    }
+    .path-layers { max-width: 540px; }
+    .details { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; }
+    .details > header, .details .specs { grid-column: 1 / -1; }
+  }
+  @media (max-width: 705px) {
+    .comm-picker { display: block; }
+    .comm-picker fieldset + fieldset { border-top: 1px solid #e0e8ef; margin-top: 12px; padding-top: 5px; }
+    .comm-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .comm-option { font-size: .8125rem; }
+    .comm-diagram { flex-direction: column; align-items: center; padding-block: 14px; gap: 6px; }
+    .comm-node { flex-basis: auto; width: 100%; max-width: none; padding-block: 8px; }
+    .comm-edge { flex-basis: auto; }
+    .comm-edge i { transform: rotate(90deg); }
+    .comm-facts, .comm-links { grid-template-columns: minmax(0, 1fr); }
+    main { padding-top: 24px; }
+    .tab { flex-direction: column; align-items: start; gap: 2px; }
+    .tab-name { font-size: .9rem; }
+    .tab-suffix { white-space: nowrap; }
+    .tab-level { font-size: .75rem; }
+    .details { display: block; }
+    .scroll-message { display: block; }
+  }
+  @media (max-width: 375px) {
+    .tab-name { font-size: .875rem; }
+    .graph-header, .legend { padding-inline: 12px; }
+    .paths { padding: 12px; }
+    .path-layer { grid-template-columns: 63px minmax(0, 1fr); gap: 4px; }
+    .path-node { font-size: .75rem; }
+  }
+</style>
+</head>
+<body>
+<nav data-explainer-home aria-label="返回目录" style="max-width:1556px;margin:16px auto;padding:0 28px;font:13px/1.6 system-ui"><a href="../?category=code" style="color:inherit">← 代码讲解目录</a></nav>
+<main>
+  <section id="a3" aria-labelledby="a3-title">
+    <header class="page-header">
+      <div class="generation-bar">
+        <div class="platform">ATLAS A3 · ASCEND 910C</div>
+        <div class="generation-links">
+          <a class="generation-link" href="#a5">查看下方 A5</a>
+          <a class="generation-link" href="#vllm-comm">推理通信</a>
+        </div>
+      </div>
+      <h1 id="a3-title">Atlas A3 互联拓扑</h1>
+      <p>从 Atlas 900 A3 SuperPoD 或 Atlas 800I A3 多机组网进入计算节点，追踪 NPU 的数据路径。</p>
+    </header>
+
+    <nav id="a3-tabs" class="tabs" role="tablist" aria-label="A3 拓扑视图">
+      <button type="button" class="tab" id="a3-tab-pod" role="tab" data-a3-view="pod" aria-controls="a3-view" aria-selected="true">
+        <span class="tab-name">POD 形态</span><span class="tab-level">整柜布局</span>
+      </button>
+      <button type="button" class="tab" id="a3-tab-server" role="tab" data-a3-view="server" aria-controls="a3-view" aria-selected="false" tabindex="-1">
+        <span class="tab-name">Server 形态</span><span class="tab-level">多机组网</span>
+      </button>
+      <button type="button" class="tab" id="a3-tab-clos" role="tab" data-a3-view="clos" aria-controls="a3-view" aria-selected="false" tabindex="-1">
+        <span class="tab-name">L1/L2 两级 Clos</span><span class="tab-level">跨柜互联</span>
+      </button>
+    </nav>
+
+    <section class="a3-workbench" id="a3-view" role="tabpanel" aria-labelledby="a3-tab-pod">
+      <section class="paths" id="a3-paths" aria-labelledby="a3-path-title">
+        <h2 id="a3-path-title">通信路径</h2>
+        <p>点击组件，循环演示对应的 A3 数据流。</p>
+        <div class="path-layers" id="a3-path-layers">
+          <div class="path-layer">
+            <h3 id="a3-initiator">发起者</h3>
+            <div class="path-nodes" role="group" aria-labelledby="a3-initiator">
+              <button type="button" class="path-node" data-a3-part="aicore" aria-pressed="false">AI Core</button>
+              <button type="button" class="path-node" data-a3-part="stars" aria-pressed="false">STARS</button>
+              <button type="button" class="path-node" data-a3-part="aicpu" aria-pressed="false">AI CPU</button>
+            </div>
+          </div>
+          <div class="path-layer">
+            <h3 id="a3-engine">搬运引擎</h3>
+            <div class="path-nodes" role="group" aria-labelledby="a3-engine">
+              <button type="button" class="path-node" data-a3-part="mte" aria-pressed="false">MTE</button>
+              <button type="button" class="path-node" data-a3-part="sdma" aria-pressed="false">SDMA</button>
+              <button type="button" class="path-node" data-a3-part="rdma" aria-pressed="false">RDMA</button>
+              <button type="button" class="path-node" data-a3-part="udma" aria-pressed="false" aria-describedby="a3-udma-note">UDMA</button>
+            </div>
+          </div>
+          <div class="path-layer">
+            <h3 id="a3-network">网络 / 总线</h3>
+            <div class="path-nodes" role="group" aria-labelledby="a3-network">
+              <button type="button" class="path-node" data-a3-part="roce" aria-pressed="false">RoCE</button>
+              <button type="button" class="path-node" data-a3-part="hccs" aria-pressed="false">HCCS</button>
+              <button type="button" class="path-node" data-a3-part="ub" aria-pressed="false">UB</button>
+            </div>
+          </div>
+          <span class="path-connector" aria-hidden="true" hidden></span>
+          <span class="path-connector" aria-hidden="true" hidden></span>
+        </div>
+        <div class="path-result" role="status">
+          <strong id="a3-path-plane" hidden></strong>
+          <p id="a3-path-description">选择一个组件，查看它参与的示例路径。</p>
+        </div>
+        <span id="a3-udma-note" class="sr-only">此项展示 A3 与 A5 的支持范围。</span>
+      </section>
+      <section class="graph" aria-labelledby="a3-graph-title">
+        <header class="graph-header">
+          <h2 id="a3-graph-title">A3 互联拓扑</h2>
+          <div class="graph-filters" role="group" aria-label="A3 拓扑层级">
+            <button type="button" id="a3-show-topology" aria-pressed="true">POD 拓扑</button>
+            <button type="button" id="a3-show-node" aria-pressed="false">节点内部</button>
+          </div>
+        </header>
+        <div class="a3-caption">
+          <strong id="a3-flow-title">POD 整柜布局</strong>
+          <span id="a3-phase">点击任一计算柜，查看柜内计算节点。</span>
+        </div>
+        <div id="a3-node-choices" class="topology-node-choices graph-filters" role="group" aria-label="柜内计算节点" hidden>
+          <strong id="a3-rack-context"></strong>
+          <button type="button" data-a3-node="0" aria-pressed="true">节点 1</button>
+          <button type="button" data-a3-node="1" aria-pressed="false">节点 2</button>
+          <button type="button" data-a3-node="2" aria-pressed="false">节点 3</button>
+          <button type="button" data-a3-node="3" aria-pressed="false">节点 4</button>
+        </div>
+        <p class="scroll-message">可横向滑动查看完整拓扑。</p>
+        <div id="a3-scroll" class="graph-scroll" tabindex="0" role="region" aria-label="A3 拓扑图区域">
+          <div class="a3-canvas-wrap">
+            <canvas id="a3-diagram" width="840" height="402" role="img" aria-describedby="a3-summary a3-flow-title"></canvas>
+            <div id="a3-targets" class="diagram-hit-targets"></div>
+          </div>
+        </div>
+        <ul class="legend a3-legend" aria-label="A3 链路图例">
+          <li><i aria-hidden="true"></i>节点内 UB 电互联</li>
+          <li><i class="optics" aria-hidden="true"></i>跨柜 UB 光互联</li>
+          <li><i class="out" aria-hidden="true"></i>RoCE 参数面</li>
+        </ul>
+      </section>
+      <aside class="details" aria-labelledby="a3-detail-title">
+        <header><h2 id="a3-detail-title"></h2><p id="a3-summary"></p></header>
+        <dl class="specs" id="a3-specs"></dl>
+        <ul class="a3-steps" id="a3-steps"></ul>
+      </aside>
+    </section>
+    <footer class="a3-sources">
+      <span>示意图按角色排列机柜，动画跟踪一条代表性链路。</span>
+      <p class="sources">
+        <a href="https://blog.csdn.net/weixin_49775784/article/details/162907232" target="_blank" rel="noopener">CSDN 原文</a>
+        <a href="https://arxiv.org/html/2506.12708v3#S3.SS3" target="_blank" rel="noopener">华为 CloudMatrix384 论文</a>
+        <a href="https://e.huawei.com/cn/products/computing/ascend/atlas-800i-a3" target="_blank" rel="noopener">Atlas 800I A3 规格</a>
+        <a href="https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/910/commlib/hcclug/docs/zh/user_guide/hccl_env/HCCL_INTER_HCCS_DISABLE.md" target="_blank" rel="noopener">A3 HCCL 链路</a>
+      </p>
+    </footer>
+  </section>
+
+  <section id="a5" aria-labelledby="a5-title">
+  <header class="page-header">
+    <div class="generation-bar">
+      <div class="platform">ATLAS A5 · ASCEND 950</div>
+      <div class="generation-links">
+        <a class="generation-link" href="#a3">返回上方 A3</a>
+        <a class="generation-link" href="#vllm-comm">推理通信</a>
+      </div>
+    </div>
+    <h2 id="a5-title">A5 三种硬件形态的互联拓扑</h2>
+    <p>先看整柜或多机组网，再点计算柜或服务器进入节点。点击通信组件可查看当前视图的数据流。</p>
+  </header>
+
+  <nav class="tabs" id="a5-tabs" role="tablist" aria-label="A5 硬件形态">
+    <button type="button" class="tab" id="tab-pod" role="tab" data-view="pod" aria-controls="workspace" aria-selected="true">
+      <span class="tab-name">POD 形态</span><span class="tab-level">整柜</span>
+    </button>
+    <button type="button" class="tab" id="tab-server" role="tab" data-view="server" aria-controls="workspace" aria-selected="false" tabindex="-1">
+      <span class="tab-name">AI Server <span class="tab-suffix">形态</span></span><span class="tab-level">多机组网</span>
+    </button>
+    <button type="button" class="tab" id="tab-card" role="tab" data-view="card" aria-controls="workspace" aria-selected="false" tabindex="-1">
+      <span class="tab-name">标卡形态</span><span class="tab-level">板卡</span>
+    </button>
+  </nav>
+
+  <section class="workbench" id="workspace" role="tabpanel" aria-labelledby="tab-pod">
+    <section class="paths" id="paths" aria-labelledby="path-title">
+      <h2 id="path-title">通信路径</h2>
+      <p>点击硬件形态、设备或通信组件，循环演示对应的数据流。</p>
+      <div class="path-layers" id="path-layers">
+        <div class="path-layer">
+          <h3 id="initiator-label">发起者</h3>
+          <div class="path-nodes" role="group" aria-labelledby="initiator-label">
+            <button type="button" class="path-node" data-node="aicore" aria-pressed="false">AI Core</button>
+            <button type="button" class="path-node" data-node="stars" aria-pressed="false">STARS</button>
+            <button type="button" class="path-node" data-node="aicpu" aria-pressed="false">AI CPU</button>
+          </div>
+        </div>
+        <div class="path-layer">
+          <h3 id="engine-label">搬运引擎</h3>
+          <div class="path-nodes" role="group" aria-labelledby="engine-label">
+            <button type="button" class="path-node" data-node="mte" aria-pressed="false">MTE</button>
+            <button type="button" class="path-node" data-node="sdma" aria-pressed="false">SDMA</button>
+            <button type="button" class="path-node" data-node="rdma" aria-pressed="false">RDMA</button>
+            <button type="button" class="path-node" data-node="udma" aria-pressed="false">UDMA</button>
+          </div>
+        </div>
+        <div class="path-layer">
+          <h3 id="network-label">网络 / 总线</h3>
+          <div class="path-nodes" role="group" aria-labelledby="network-label">
+            <button type="button" class="path-node" data-node="roce" aria-pressed="false">RoCE</button>
+            <button type="button" class="path-node" data-node="hccs" aria-pressed="false">HCCS</button>
+            <button type="button" class="path-node" data-node="ub" aria-pressed="false">UB</button>
+          </div>
+        </div>
+        <span class="path-connector" aria-hidden="true" hidden></span>
+        <span class="path-connector" aria-hidden="true" hidden></span>
+      </div>
+      <div class="path-result" role="status">
+        <strong id="path-plane" hidden></strong>
+        <span class="sr-only" id="path-chain"></span>
+        <p id="path-description">选择一个组件，查看它参与的示例通信路径。</p>
+      </div>
+    </section>
+
+    <section class="graph" aria-labelledby="graph-title">
+      <header class="graph-header">
+        <h2 id="graph-title">A5 互联拓扑</h2>
+        <div id="a5-view-levels" class="graph-filters a5-view-levels" role="group" aria-label="A5 拓扑层级">
+          <button type="button" data-a5-level="overview" aria-pressed="true">POD 拓扑</button>
+          <button type="button" data-a5-level="cabinet" aria-pressed="false">柜内组网</button>
+          <button type="button" data-a5-level="node" aria-pressed="false">节点内部</button>
+        </div>
+        <div class="graph-filters" role="group" aria-label="高亮互联路径">
+          <button type="button" data-plane="all" aria-pressed="true">全部链路</button>
+          <button type="button" data-plane="up" aria-pressed="false">超平面</button>
+          <button type="button" data-plane="out" aria-pressed="false">参数面</button>
+        </div>
+      </header>
+      <p class="graph-route" id="graph-route" hidden></p>
+      <div id="a5-board-picker" class="topology-node-choices graph-filters" role="group" aria-label="A5 柜内计算板" hidden>
+        <strong id="a5-rack-context"></strong>
+      </div>
+      <div class="flow-controls" id="flow-controls" hidden>
+        <p class="flow-caption">
+          <strong id="flow-title"></strong>
+          <span id="flow-status"></span>
+        </p>
+      </div>
+      <p class="scroll-message">可横向滑动查看完整拓扑。</p>
+      <div class="graph-scroll" tabindex="0" role="region" aria-label="拓扑图区域">
+        <div class="diagram-surface">
+          <canvas id="diagram" width="840" height="454" role="img" aria-describedby="diagram-description graph-route flow-title flow-status" aria-label="POD 拓扑"></canvas>
+          <canvas id="flow-diagram" width="840" height="454" aria-hidden="true"></canvas>
+          <div id="a5-targets" class="diagram-hit-targets"></div>
+        </div>
+      </div>
+      <p id="diagram-description" class="sr-only"></p>
+      <ul class="legend" aria-label="链路图例">
+        <li><i aria-hidden="true"></i>超平面 / Scale-Up</li>
+        <li><i class="out" aria-hidden="true"></i>参数面 / Scale-Out</li>
+        <li><i class="host" aria-hidden="true"></i>主机 / 网卡接入</li>
+      </ul>
+    </section>
+
+    <aside class="details" aria-labelledby="form-title">
+      <header><h2 id="form-title"></h2><p id="form-summary"></p></header>
+      <dl class="specs" id="form-specs"></dl>
+      <section class="plane-copy">
+        <h3>超平面 <span>/ Scale-Up</span></h3>
+        <p id="up-copy"></p>
+      </section>
+      <section class="plane-copy out-copy">
+        <h3>参数面 <span>/ Scale-Out</span></h3>
+        <p id="out-copy"></p>
+      </section>
+      <section class="plane-copy host-copy">
+        <h3 id="host-title"></h3>
+        <p id="host-copy"></p>
+      </section>
+    </aside>
+  </section>
+
+  <noscript><p>启用 JavaScript 后可切换拓扑和高亮链路。</p></noscript>
+  <footer>
+    <span>拓扑根据参考图简化，节点和连线代表逻辑关系。</span>
+    <p class="sources">
+      <a href="https://zhuanlan.zhihu.com/p/2025962002598610564" target="_blank" rel="noopener">知乎分享</a>
+      <a href="https://cann.csdn.net/69d8a96e54b52172bc684f2e.html" target="_blank" rel="noopener">CANN 架构资料</a>
+      <a href="https://support.huaweicloud.com/resmgmt-modelarts/resmgmt-a5_0002.html" target="_blank" rel="noopener">华为云组网术语</a>
+      <a href="https://gitcode.com/cann/shmem/blob/master/docs/glossary.md" target="_blank" rel="noopener">CANN 通信引擎术语</a>
+    </p>
+  </footer>
+  </section>
+  <section id="vllm-comm" aria-labelledby="vllm-comm-title">
+    <header class="page-header">
+      <div class="generation-bar">
+        <div class="platform">VLLM-ASCEND</div>
+        <div class="generation-links">
+          <a class="generation-link" href="#a3">A3 拓扑</a>
+          <a class="generation-link" href="#a5">A5 拓扑</a>
+        </div>
+      </div>
+      <h2 id="vllm-comm-title">推理时，链路上传什么？</h2>
+      <p>集合通信和点对点说明<strong>怎么传</strong>。激活、KV Cache、权重说明<strong>传什么</strong>。点击场景查看两者的对应关系。</p>
+    </header>
+    <div class="comm-workbench">
+      <aside class="comm-picker" aria-labelledby="comm-picker-title">
+        <h3 id="comm-picker-title">通信场景</h3>
+        <fieldset>
+          <legend>前向计算</legend>
+          <div class="comm-options">
+            <button type="button" class="comm-option" data-comm-case="tp" aria-controls="comm-scene" aria-pressed="true">TP 张量并行</button>
+            <button type="button" class="comm-option" data-comm-case="ep" aria-controls="comm-scene" aria-pressed="false">EP 专家并行</button>
+            <button type="button" class="comm-option" data-comm-case="pp" aria-controls="comm-scene" aria-pressed="false">PP 流水线</button>
+            <button type="button" class="comm-option" data-comm-case="dp" aria-controls="comm-scene" aria-pressed="false">DP 数据并行</button>
+            <button type="button" class="comm-option" data-comm-case="pcp" aria-controls="comm-scene" aria-pressed="false">PCP 预填充</button>
+            <button type="button" class="comm-option" data-comm-case="dcp" aria-controls="comm-scene" aria-pressed="false">DCP 解码</button>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>实例间传输</legend>
+          <div class="comm-options">
+            <button type="button" class="comm-option" data-comm-case="pd" aria-controls="comm-scene" aria-pressed="false">P/D 分离</button>
+            <button type="button" class="comm-option" data-comm-case="kvpool" aria-controls="comm-scene" aria-pressed="false">共享 KV Cache</button>
+            <button type="button" class="comm-option" data-comm-case="epd" aria-controls="comm-scene" aria-pressed="false">E/PD 多模态</button>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>权重与调度</legend>
+          <div class="comm-options">
+            <button type="button" class="comm-option" data-comm-case="weights" aria-controls="comm-scene" aria-pressed="false">加载与更新</button>
+            <button type="button" class="comm-option" data-comm-case="eplb" aria-controls="comm-scene" aria-pressed="false">EPLB 专家迁移</button>
+            <button type="button" class="comm-option" data-comm-case="control" aria-controls="comm-scene" aria-pressed="false">控制消息</button>
+          </div>
+        </fieldset>
+      </aside>
+      <article class="comm-scene" id="comm-scene" aria-labelledby="comm-scene-title">
+        <header class="comm-scene-header">
+          <h3 id="comm-scene-title" aria-live="polite">TP 张量并行</h3>
+          <p id="comm-summary">同一层拆到多张 NPU，各 rank 交换并合并部分结果。</p>
+        </header>
+        <div class="comm-diagram" id="comm-diagram" role="img">
+          <div class="comm-node"><strong>TP rank 0</strong><span>计算输出分片</span></div>
+          <div class="comm-edge"><span>集合通信</span><i aria-hidden="true">↔</i></div>
+          <div class="comm-node"><strong>TP rank 1…N</strong><span>计算并合并结果</span></div>
+        </div>
+        <dl id="comm-facts" class="comm-facts"></dl>
+        <p id="comm-sources" class="sources comm-sources"></p>
+      </article>
+    </div>
+    <section class="comm-link-map" aria-labelledby="comm-links-title">
+      <h3 id="comm-links-title">哪条硬件链路承载这些流量？</h3>
+      <p>先看通信组或实例的物理位置，再看后端和协议配置。跨服务器、跨机柜时，也可能仍处在同一个超节点的超平面内。</p>
+      <dl class="comm-links">
+        <div>
+          <dt>超平面 / Scale-Up</dt>
+          <dd>同域内的 TP、EP、PP 等张量交换可走 A3 HCCS 或 A5 灵衢 UB。支持同域传输的 KV Connector 也可以使用该域。<br><a href="#a3">定位 A3</a> · <a href="#a5">定位 A5</a></dd>
+        </div>
+        <div>
+          <dt>参数面 / Scale-Out</dt>
+          <dd>跨独立互联域时，常见路径是经 RoCE 网卡和交换网络。P/D 的实际协议由 KV Connector 和部署配置决定。<br><a href="https://docs.vllm.ai/projects/ascend/en/main/user_guide/feature_guide/kv_cache_pool_ascend_store.html" target="_blank" rel="noopener">Ascend 传输协议配置</a></dd>
+        </div>
+        <div>
+          <dt>主机与控制网络</dt>
+          <dd>CPU 与 NPU 之间的装载或卸载占设备接入链路。HTTP、RPC、握手和调度消息使用各自的控制通道。<br><a href="https://docs.vllm.ai/projects/ascend/en/latest/tutorials/features/pd_disaggregation_mooncake_multi_node.html" target="_blank" rel="noopener">Mooncake 多机连接说明</a></dd>
+        </div>
+      </dl>
+    </section>
+  </section>
+</main>
+<script>
+  const views = {
+    pod: {
+      title: 'POD 形态',
+      summary: '计算板内采用 1D FullMesh，板间和框间通过 UB Clos 扩展。',
+      specs: [['示例配置', '64 NPU + 16 CPU'], ['CPU : NPU', '2 : 8']],
+      up: '每个 D 使用 7 个 ×4 UB 端口实现板内全互联。通过 L2 SW 配置，等效分配每 D 的 4 个或 8 个端口，用于框内板间或框间互联。',
+      out: '支持 16 或 32 张 1825 网卡配置。图中橙色 RoCE 路径示意独立超平面域之间的参数面通信。',
+      hostTitle: '计算板',
+      host: '每板由 8 个 NPU 和 2 个 CPU 组成。图中展开三块代表性计算板。',
+      routeTargets: {
+        up: '计算板内 UB FullMesh、板间与框间 UB Clos',
+        out: '1825 网卡组、RoCE 交换网络、另一超节点'
+      },
+      description: '三块代表性计算板各有八个 NPU 和两个 CPU。计算板经 L1 和 L2 交换板连接到框间 UB 网络。1825 网卡经参数面交换网络接入另一超节点。'
+    },
+    server: {
+      title: 'AI Server 形态',
+      summary: '2 个 CPU 与 8 个 David NPU 组成一个 OS 节点。',
+      specs: [['典型整机配置', '2 CPU + 8 NPU'], ['系统节点', '1 OS']],
+      up: '机内每 D 使用 7 个 ×4 UB 端口实现八路 FullMesh。另有 8 个 ×4 UB 端口用于出 Server 的 Clos 扩展。',
+      out: '单机支持 UBoE / RoCE，可配置多张 1825 网卡。图中 NPU 经 UB 接入网卡，再通过 RoCE 参数面连接其他节点。',
+      hostTitle: 'CPU 平台与 H2D',
+      host: 'CPU 节点支持鲲鹏和 x86。参考配置中，鲲鹏方案的主机侧走 UB，x86 方案的主机侧经 PCIe 交换。',
+      routeTargets: {
+        up: '机内八路 UB FullMesh 与跨 Server 的 UB Clos',
+        out: '1825 网卡、RoCE 交换网络、另一计算节点'
+      },
+      description: '两个 CPU 分别连接四个 David NPU。八个 NPU 组成同一个 UB FullMesh 域，可向上接入跨 Server 的 UB Clos。参数面网卡连接外部 RoCE 网络。'
+    },
+    card: {
+      title: '标卡形态',
+      summary: 'x86 底座通过 PCIe 交换接入加速卡和网卡。图中有两个独立的四卡 UB 域。',
+      specs: [['主机底座', 'x86 + PCIe'], ['单个 UB 域', '4 张标卡']],
+      up: '每卡用 3 个 ×4 UB 端口连接同域另外三张卡。参考图分别在 NPU 0–3 和 NPU 4–7 内构成 FullMesh。',
+      out: '支持第三方网卡接入参数面。橙色路径示意由主机网卡经参数面交换网络与其他主机通信。',
+      hostTitle: 'PCIe 接入',
+      host: '两组 PCIe 5.0 交换机分别接四张标卡，并接入主机侧网卡。图中以灰线标出 PCIe 路径。',
+      routeTargets: {
+        up: '四卡 UB FullMesh，同一条通信路径在单个四卡域内',
+        out: '第三方网卡组、RoCE 交换网络、另一主机'
+      },
+      description: '双 CPU x86 主机内有两组 PCIe 交换机。两组分别连接 NPU 0 到 3 和 4 到 7，每组四张标卡通过六条 UB 链路全互联。第三方网卡经参数面交换网络连接其他主机。'
+    }
+  };
+
+  const routes = {
+    mte: {
+      nodes: ['aicore', 'mte', 'ub'],
+      plane: 'up',
+      description: 'AI Core（例如 AIV）发起搬运，MTE 经灵衢 UB 访问同一互联域内的对端 NPU 内存。'
+    },
+    udma: {
+      nodes: ['aicore', 'udma', 'ub'],
+      plane: 'up',
+      description: 'AI Core 提交搬运请求，UDMA 在支持的 Ascend 950 配置中经灵衢 UB 访问对端内存。'
+    },
+    rdma: {
+      nodes: ['aicore', 'rdma', 'roce'],
+      plane: 'out',
+      description: 'AI Core 发起 RDMA 请求，由网卡经 RoCE 参数面访问远端节点的注册内存。'
+    },
+    aicpu: {
+      nodes: ['aicpu', 'rdma', 'roce'],
+      plane: 'out',
+      description: 'AI CPU 编排通信任务，数据由 RDMA 网卡经 RoCE 参数面传输。'
+    },
+    hccs: {
+      nodes: ['stars', 'sdma', 'hccs'],
+      plane: 'legacy',
+      description: '设备调度器调度已下发的搬运任务，SDMA 经 HCCS 传输。此路径用于对照 A2/A3 代际的 HCCS 互联。'
+    }
+  };
+  const routePlanes = {
+    up: '超平面 / Scale-Up',
+    out: '参数面 / Scale-Out',
+    legacy: '超平面 / Scale-Up · HCCS 参考'
+  };
+
+  const canvas = document.getElementById('diagram');
+  const context = canvas.getContext('2d');
+  const flowCanvas = document.getElementById('flow-diagram');
+  const flowContext = flowCanvas.getContext('2d');
+  const width = 840;
+  const height = 454;
+  const legacyHeight = 94;
+  const palette = {
+    up: { line: '#57dfcf', fill: '#143632' },
+    out: { line: '#ffb96e', fill: '#392a24' },
+    legacy: { line: '#c9aaff', fill: '#35264c' },
+    host: { line: '#a3b7cc', fill: '#213249' }
+  };
+  const podBoards = [127, 331, 535];
+  const visibleBoardIndexes = [0, 1, 7];
+  const podSpines = [230, 432];
+  const serverChips = Array.from({ length: 8 }, (_, index) => 75 + index * 69);
+  const serverGateways = [109.5, 247.5, 385.5, 523.5];
+  const serverLinks = { npuBottom: 264, meshDepth: 121, nicTop: 372, nicBottom: 403, railY: 426 };
+  const cardSwitches = [181, 480];
+  const cardGroups = cardSwitches.map(center => Array.from({ length: 4 }, (_, index) => center - 95 + index * 63));
+  const cardLinks = { npuBottom: 282, meshDepth: 99, nicBottom: 402, railY: 426 };
+  const roceSwitch = { x: 742, top: 255, bottom: 313 };
+  const remoteServer = { nicTop: 188, nicBottom: 224, npuBottom: 148 };
+  const podNodeNic = serverGateways[0];
+  const overviewPlanes = {
+    up: { x: 235, rail: 201, title: '灵衢 UB Clos 交换网络' },
+    out: { x: 605, rail: 243, title: 'RoCE 交换网络' }
+  };
+  const overviewDevices = {
+    pod: [64, 325, 586].map(x => ({ x, y: 277, w: 190, h: 132 })),
+    server: [36, 239, 442, 645].map(x => ({ x, y: 277, w: 158, h: 109 }))
+  };
+  const selectedDevice = { pod: 0, server: 0 };
+  const tabs = [...document.querySelectorAll('#a5-tabs .tab')];
+  const filters = [...document.querySelectorAll('#a5 [data-plane]')];
+  const levelControls = document.getElementById('a5-view-levels');
+  const levelButtons = [...levelControls.querySelectorAll('button')];
+  const boardPicker = document.getElementById('a5-board-picker');
+  const hitTargets = document.getElementById('a5-targets');
+  const pathPanel = document.getElementById('paths');
+  const pathLayers = document.getElementById('path-layers');
+  const pathButtons = [...pathLayers.querySelectorAll('.path-node')];
+  const pathNodes = Object.fromEntries(pathButtons.map(button => [button.dataset.node, button]));
+  const pathConnectors = [...pathLayers.querySelectorAll('.path-connector')];
+  const graphScroll = document.querySelector('#a5 .graph-scroll');
+  const flowControls = document.getElementById('flow-controls');
+  const flowTitle = document.getElementById('flow-title');
+  const flowStatus = document.getElementById('flow-status');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let currentView = 'pod';
+  let currentLevel = 'overview';
+  let selectedBoard = 0;
+  let currentRoute = null;
+  let activeFlow = null;
+
+  function deviceName(view, index = selectedDevice[view]) {
+    const prefix = view === 'pod' ? '计算柜 ' : 'AI Server ';
+    return prefix + (index + 1);
+  }
+
+  function nextDevice(view) {
+    return (selectedDevice[view] + 1) % overviewDevices[view].length;
+  }
+
+  function viewTitle() {
+    if (currentView === 'card') return views.card.title;
+    if (currentLevel === 'overview') return currentView === 'pod' ? 'POD 整柜布局' : 'AI Server 多机组网';
+    if (currentLevel === 'cabinet') return deviceName('pod') + ' · 柜内组网';
+    if (currentView === 'server') return deviceName('server') + ' · 节点内部';
+    return deviceName('pod') + ' · 计算板 ' + (selectedBoard + 1);
+  }
+
+  function overviewPath(view, index, plane) {
+    const box = overviewDevices[view][index];
+    const fabric = overviewPlanes[plane];
+    const x = box.x + box.w / 2 + (plane === 'up' ? -28 : 28);
+    return [[x, box.y], [x, fabric.rail], [fabric.x, fabric.rail], [fabric.x, 156]];
+  }
+
+  function opacity(kind) {
+    return !currentRoute || kind === currentRoute.plane ? 1 : .18;
+  }
+
+  function linkOpacity(kind) {
+    return opacity(kind) * (activeFlow ? .45 : 1);
+  }
+
+  function wire(points, kind, weight = 1.65) {
+    context.save();
+    context.globalAlpha = linkOpacity(kind);
+    context.strokeStyle = palette[kind].line;
+    context.lineWidth = weight;
+    context.lineJoin = 'round';
+    if (kind === 'out') context.setLineDash([6, 5]);
+    context.beginPath();
+    points.forEach(([x, y], index) => index ? context.lineTo(x, y) : context.moveTo(x, y));
+    context.stroke();
+    context.restore();
+  }
+
+  function label(value, x, y, options = {}) {
+    const { size = 14, color = '#ecf4ff', weight = 650, align = 'center' } = options;
+    context.fillStyle = color;
+    context.font = weight + ' ' + size + 'px "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif';
+    context.textAlign = align;
+    context.textBaseline = 'middle';
+    context.fillText(value, x, y);
+  }
+
+  function rectangle(x, y, w, h, fill, stroke, radius) {
+    context.beginPath();
+    context.roundRect(x, y, w, h, radius);
+    context.fillStyle = fill;
+    context.fill();
+    context.strokeStyle = stroke;
+    context.stroke();
+  }
+
+  function block(x, y, w, h, title, sub, kind = 'host') {
+    const color = palette[kind];
+    context.save();
+    context.globalAlpha = opacity(kind) === 1 ? 1 : .57;
+    rectangle(x, y, w, h, color.fill, color.line, 6);
+    label(title, x + w / 2, y + h / 2 - (sub ? 8 : 0), { size: 14 });
+    if (sub) label(sub, x + w / 2, y + h / 2 + 9, { size: 12, color: color.line, weight: 550 });
+    context.restore();
+  }
+
+  function enclosure(x, y, w, h, name) {
+    rectangle(x, y, w, h, '#152437', '#456078', 10);
+    label(name, x + 14, y + 17, { align: 'left', color: '#d0dfef', size: 14 });
+  }
+
+  function mesh(centers, y, depth, weight) {
+    context.save();
+    context.globalAlpha = linkOpacity('up') * (centers.length > 4 ? .68 : .94);
+    context.strokeStyle = palette.up.line;
+    context.lineWidth = weight;
+    for (let first = 0; first < centers.length; first += 1) {
+      for (let second = first + 1; second < centers.length; second += 1) {
+        const start = centers[first];
+        const end = centers[second];
+        context.beginPath();
+        context.moveTo(start, y);
+        context.quadraticCurveTo((start + end) / 2, y + depth * (second - first) / (centers.length - 1), end, y);
+        context.stroke();
+      }
+    }
+    context.restore();
+  }
+
+  function parameterNetwork(gateways, portY, railY, peer) {
+    const trunkX = roceSwitch.x;
+    for (const x of gateways) wire([[x, portY], [x, railY]], 'out');
+    wire([[Math.min(...gateways), railY], [trunkX, railY], [trunkX, roceSwitch.bottom]], 'out');
+    wire([[trunkX, roceSwitch.top], [trunkX, remoteServer.nicBottom]], 'out');
+    if (peer) block(658, 175, 168, 49, peer, '独立通信域 / 节点', 'out');
+    block(658, roceSwitch.top, 168, roceSwitch.bottom - roceSwitch.top, 'RoCE 交换网络', '参数面 / Scale-Out', 'out');
+  }
+
+  function podBoard(center, index) {
+    rectangle(center - 78, 259, 156, 96, '#192b40', '#4b667f', 7);
+    label('计算板 ' + (index + 1) + ' · 8 NPU', center, 275, { size: 14 });
+    const chips = Array.from({ length: 8 }, (_, index) => center - 55 + index * 15.7);
+    mesh(chips, 295, 48, .8);
+    context.save();
+    context.globalAlpha = opacity('up') === 1 ? 1 : .5;
+    for (const x of chips) rectangle(x - 4.5, 290, 9, 9, '#1a4f48', palette.up.line, 2);
+    context.restore();
+    label('1D FullMesh · 2 CPU', center, 339, { size: 12, color: '#bdcfe3', weight: 550 });
+  }
+
+  function drawOverview() {
+    const isPod = currentView === 'pod';
+    label(isPod ? 'Atlas 950 SuperPoD · 代表性计算柜' : 'A5 AI Server · 代表性多机组网', 35, 52,
+      { align: 'left', size: 17 });
+    const boxes = overviewDevices[currentView];
+    for (const [index] of boxes.entries()) {
+      for (const plane of ['up', 'out']) wire(overviewPath(currentView, index, plane), plane, 1.5);
+    }
+    wire([[overviewPlanes.out.x, 94], [overviewPlanes.out.x, 63]], 'out', 1.5);
+    block(503, 17, 204, 46, isPod ? '另一超节点' : '对端 AI Server', '独立通信域示例', 'out');
+    for (const [plane, fabric] of Object.entries(overviewPlanes)) {
+      const subtitle = plane === 'up' ? '超平面 / Scale-Up' : '参数面 / Scale-Out';
+      block(fabric.x - 146, 94, 292, 62, fabric.title, subtitle, plane);
+    }
+    for (const [index, box] of boxes.entries()) {
+      const center = box.x + box.w / 2;
+      rectangle(box.x, box.y, box.w, box.h, '#192e45', '#6596b3', 8);
+      label(deviceName(currentView, index), center, box.y + 23, { size: 17 });
+      label(isPod ? '64 NPU · 16 CPU' : '8 NPU · 2 CPU', center, box.y + 50, { color: '#b8d6ed' });
+      if (isPod) {
+        for (let slot = 0; slot < 8; slot += 1) {
+          rectangle(box.x + 18 + (slot % 2) * 82, box.y + 68 + Math.floor(slot / 2) * 13,
+            72, 6, '#2d6b70', '#5b9699', 2);
+        }
+      } else {
+        label('1 OS · 机内 UB FullMesh', center, box.y + 77, { size: 12, color: '#b8d6ed' });
+      }
+    }
+  }
+
+  function drawPod() {
+    const centers = podBoards;
+    const upper = podSpines;
+    enclosure(30, 76, 602, 366, deviceName('pod') + ' · 柜内组网（计算板节选）');
+    for (const x of upper) wire([[x, 119], [x, 66], [331, 66], [331, 57]], 'up');
+    for (const x of centers) {
+      for (const parent of upper) wire([[x, 200], [parent, 163]], 'up', 1.2);
+      wire([[x - 19, 236], [x - 19, 259]], 'up');
+      wire([[x + 19, 236], [x + 19, 259]], 'up');
+      wire([[x, 355], [x, 379]], 'host');
+    }
+    parameterNetwork(centers, 409, 429, '另一超节点');
+    block(196, 13, 270, 44, '超节点网络 · L2 SW', '框间 UB Clos', 'up');
+    for (const x of upper) block(x - 66, 119, 132, 43, 'L2 交换板', '', 'up');
+    for (const [index, x] of centers.entries()) {
+      block(x - 57, 200, 114, 36, 'L1 SW × 2', '', 'up');
+      podBoard(x, visibleBoardIndexes[index]);
+      block(x - 58, 379, 116, 30, '1825 网卡组', '', 'out');
+    }
+    label('…', 433, 302, { size: 20, color: '#c4d4e5' });
+  }
+
+  function serverNicIngress(chip, nic) {
+    return [[chip, serverLinks.npuBottom], [chip, 318], [nic, 346], [nic, serverLinks.nicTop]];
+  }
+
+  function drawPodNode() {
+    enclosure(29, 75, 603, 366, viewTitle() + ' · 节点内部');
+    block(227, 11, 212, 49, '计算板 UB 上行', '经柜内 L1 / L2 接入板间 Clos', 'up');
+    wire([[439, 51], [614, 51], [614, 193], [83, 193]], 'up');
+    block(235, 106, 165, 46, 'CPU × 2', '板内主机侧');
+    for (const [index, chip] of serverChips.entries()) {
+      wire([[chip + 8, 193], [chip + 8, 225]], 'up', 1.2);
+      block(chip - 29, 225, 58, 39, 'D' + index, 'NPU');
+    }
+    mesh(serverChips, serverLinks.npuBottom, serverLinks.meshDepth, .9);
+    wire(serverNicIngress(serverChips[0], podNodeNic), 'host', 1.3);
+    parameterNetwork([podNodeNic], serverLinks.nicBottom, serverLinks.railY, '另一超节点');
+    block(podNodeNic - 55, serverLinks.nicTop, 110, 31, '1825 网卡组', '', 'out');
+    label('板内 1D FullMesh · UB', 316, 342, { color: palette.up.line });
+  }
+
+  function drawServer() {
+    const chips = serverChips;
+    const gateways = serverGateways;
+    enclosure(29, 75, 603, 366, deviceName('server') + ' · 1 OS');
+    enclosure(658, 75, 168, 162, deviceName('server', nextDevice('server')) + ' · 对端示意');
+    wire([[roceSwitch.x, remoteServer.npuBottom], [roceSwitch.x, remoteServer.nicTop]], 'host', 1.3);
+    block(683, 113, 118, 35, '对端 NPU', '');
+    block(683, remoteServer.nicTop, 118, remoteServer.nicBottom - remoteServer.nicTop, '对端 1825 网卡', '', 'out');
+    wire([[439, 51], [614, 51], [614, 192], [75, 192]], 'up');
+    for (const [index, x] of chips.entries()) {
+      const cpu = index < 4 ? 178.5 : 454.5;
+      wire([[cpu, 152], [cpu, 173], [x, 173], [x, 225]], 'host', 1.15);
+      wire([[x + 8, 192], [x + 8, 225]], 'up', 1.2);
+    }
+    for (const [index, gateway] of gateways.entries()) {
+      const pair = chips.slice(index * 2, index * 2 + 2);
+      for (const x of pair) wire(serverNicIngress(x, gateway), 'host', 1.15);
+    }
+    mesh(chips, serverLinks.npuBottom, serverLinks.meshDepth, .9);
+    parameterNetwork(gateways, serverLinks.nicBottom, serverLinks.railY);
+    block(227, 11, 212, 49, '跨 Server · UB Clos', '出机 8 个 ×4 UB 端口', 'up');
+    block(105, 106, 147, 46, 'CPU 0', '鲲鹏 / x86');
+    block(381, 106, 147, 46, 'CPU 1', '鲲鹏 / x86');
+    chips.forEach((x, index) => block(x - 29, 225, 58, serverLinks.npuBottom - 225, 'D' + index, 'David'));
+    label('8 路 UB FullMesh', 316, 342, { color: palette.up.line });
+    for (const x of gateways) block(x - 48, serverLinks.nicTop, 96, serverLinks.nicBottom - serverLinks.nicTop, '1825 网卡', '', 'out');
+  }
+
+  function drawCard() {
+    const switches = cardSwitches;
+    const groups = cardGroups;
+    enclosure(29, 18, 603, 423, 'x86 主机 · 两个四卡 UB 域');
+    wire([[switches[0], 124], [switches[0], 149]], 'host');
+    wire([[switches[1], 124], [switches[1], 149]], 'host');
+    wire([[252, 174], [408, 174]], 'host');
+    for (const [groupIndex, chips] of groups.entries()) {
+      const center = switches[groupIndex];
+      const side = groupIndex === 0 ? 47 : 614;
+      const switchSide = groupIndex === 0 ? center - 72 : center + 72;
+      wire([[switchSide, 177], [side, 177], [side, 384], [center, 384]], 'host');
+      for (const x of chips) wire([[center, 202], [center, 216], [x, 216], [x, 246]], 'host', 1.2);
+      mesh(chips, cardLinks.npuBottom, cardLinks.meshDepth, 1.45);
+    }
+    parameterNetwork(switches, cardLinks.nicBottom, cardLinks.railY, '另一主机');
+    for (const [index, x] of switches.entries()) {
+      block(x - 69, 76, 138, 48, 'CPU ' + index, 'x86');
+      block(x - 72, 149, 144, 53, 'PCIe SW ' + (index + 1), 'PCIe 5.0 ×16');
+      groups[index].forEach((chip, offset) => block(chip - 28, 246, 56, 36, 'NPU ' + (index * 4 + offset)));
+      label('四卡 UB FullMesh', x, 345, { color: palette.up.line });
+      block(x - 70, 368, 140, 34, '第三方 NIC 组', '', 'out');
+    }
+  }
+
+  function drawCurrentView() {
+    if (currentView === 'card') return drawCard();
+    if (currentLevel === 'overview') return drawOverview();
+    if (currentView === 'server') return drawServer();
+    if (currentLevel === 'cabinet') return drawPod();
+    return drawPodNode();
+  }
+
+  function directUbPath(centers, portY, depth) {
+    const [source, destination] = centers;
+    const bend = depth / (centers.length - 1);
+    return Array.from({ length: 25 }, (_, index) => {
+      const t = index / 24;
+      return [source + (destination - source) * t, portY + 2 * t * (1 - t) * bend];
+    });
+  }
+
+  function flowStep(caption, duration, points) {
+    let length = 0;
+    const segments = points.slice(1).map((point, index) => {
+      const [fromX, fromY] = points[index];
+      const [toX, toY] = point;
+      const distance = Math.hypot(toX - fromX, toY - fromY);
+      const segment = { fromX, fromY, toX, toY, distance, offset: length };
+      length += distance;
+      return segment;
+    });
+    return { caption, duration, segments, length, start: points[0] };
+  }
+
+  function directUbDemo(centers, portY, depth, source, destination) {
+    return {
+      title: source + ' → UB FullMesh → ' + destination,
+      plane: 'up',
+      completed: '数据已写入 ' + destination + ' 的目标内存。',
+      steps: [
+        flowStep(source + ' 从本端 NPU 内存取数。', 500, [[centers[0], portY]]),
+        flowStep('数据沿 ' + source + ' 与 ' + destination + ' 的 UB 直连传输。', 1600, directUbPath(centers, portY, depth))
+      ]
+    };
+  }
+
+  function roceSteps(nic, bottom, rail, nicLabel, remoteLabel) {
+    return [
+      flowStep(nicLabel + ' 发送 RoCE 流量，经参数面进入交换网络。', 1600, [
+        [nic, bottom], [nic, rail], [roceSwitch.x, rail], [roceSwitch.x, roceSwitch.bottom]
+      ]),
+      flowStep('RoCE 交换网络将流量转发到' + remoteLabel + '。', 700, [
+        [roceSwitch.x, roceSwitch.top], [roceSwitch.x, remoteServer.nicBottom]
+      ])
+    ];
+  }
+
+  function overviewDemo(plane) {
+    const view = currentView;
+    const source = selectedDevice[view];
+    const origin = deviceName(view, source);
+    const target = plane === 'up'
+      ? deviceName(view, nextDevice(view))
+      : view === 'pod' ? '另一超节点' : '独立通信域的对端 AI Server';
+    const fabric = overviewPlanes[plane];
+    const outbound = overviewPath(view, source, plane);
+    const inbound = plane === 'up'
+      ? overviewPath(view, nextDevice(view), plane).reverse()
+      : [[fabric.x, 94], [fabric.x, 63]];
+    return {
+      title: origin + ' → ' + fabric.title + ' → ' + target,
+      plane,
+      completed: '数据已到达' + target + '。',
+      steps: [
+        flowStep(plane === 'up'
+          ? origin + ' 内的 NPU 数据经 UB 上行到 Clos 交换网络。'
+          : origin + ' 经 1825 等网卡，将数据发到 RoCE 参数面。', 1600, outbound),
+        flowStep(fabric.title + '向' + target + '转发数据。', 1250, inbound)
+      ]
+    };
+  }
+
+  const [podSource, podDestination] = podBoards;
+  const [podSpine] = podSpines;
+  const [firstCardSwitch] = cardSwitches;
+  const [firstCardGroup] = cardGroups;
+  const [firstCard] = firstCardGroup;
+  const legacyEndpoints = [[374, 56], [552, 56]];
+  const demos = {
+    pod: {
+      up: {
+        title: '源计算板 → L1 → L2 → L1 → 对端计算板',
+        plane: 'up',
+        completed: '数据已通过框内 UB Clos 到达对端计算板。',
+        steps: [
+          flowStep('源计算板将数据发送到本板接入的 L1 交换板。', 620, [[podSource - 19, 259], [podSource - 19, 236]]),
+          flowStep('源侧 L1 将数据转发到 L2。', 700, [[podSource, 200], [podSpine, 163]]),
+          flowStep('L2 将数据转发到对端计算板接入的 L1。', 700, [[podSpine, 163], [podDestination, 200]]),
+          flowStep('对端 L1 将数据送入目标计算板。', 650, [[podDestination - 19, 236], [podDestination - 19, 259]])
+        ]
+      },
+      out: {
+        title: '计算板 → 1825 网卡组 → RoCE 交换网络 → 另一超节点',
+        plane: 'out',
+        completed: '数据已到达另一超节点。',
+        steps: [
+          flowStep('源计算板将数据送往本端 1825 网卡组。', 760, [[podSource, 355], [podSource, 379]]),
+          ...roceSteps(podSource, 409, 429, '本端 1825 网卡组', '另一超节点')
+        ]
+      }
+    },
+    podNode: {
+      up: directUbDemo(serverChips, serverLinks.npuBottom, serverLinks.meshDepth, 'D0', 'D1'),
+      out: {
+        title: 'D0 → 本端 1825 网卡组 → RoCE 交换网络 → 另一超节点',
+        plane: 'out',
+        completed: '本计算板的数据已到达另一超节点。',
+        steps: [
+          flowStep('本计算板的 D0 将数据交给本端 1825 网卡组。', 850, serverNicIngress(serverChips[0], podNodeNic)),
+          ...roceSteps(podNodeNic, serverLinks.nicBottom, serverLinks.railY, '本端 1825 网卡组', '另一超节点')
+        ]
+      }
+    },
+    server: {
+      up: directUbDemo(serverChips, serverLinks.npuBottom, serverLinks.meshDepth, 'D0', 'D1'),
+      out: {
+        title: 'D0 → 本端 1825 → RoCE 交换网络 → 对端 1825 → 对端 NPU',
+        plane: 'out',
+        completed: '数据已到达另一台服务器的 NPU 注册内存。',
+        steps: [
+          flowStep('D0 的数据经本机 UB 接入本端 1825 网卡。', 820, serverNicIngress(serverChips[0], serverGateways[0])),
+          ...roceSteps(serverGateways[0], serverLinks.nicBottom, serverLinks.railY, '本端 1825 网卡', '另一台服务器的 1825 网卡'),
+          flowStep('对端网卡将数据送入对端 NPU 的注册内存。', 900, [
+            [roceSwitch.x, remoteServer.nicTop], [roceSwitch.x, remoteServer.npuBottom]
+          ])
+        ]
+      }
+    },
+    card: {
+      up: directUbDemo(firstCardGroup, cardLinks.npuBottom, cardLinks.meshDepth, 'NPU 0', 'NPU 1'),
+      out: {
+        title: 'NPU 0 → PCIe SW 1 → 第三方网卡 → RoCE 交换网络 → 另一主机',
+        plane: 'out',
+        completed: '数据已通过 RoCE 参数面到达另一主机。',
+        steps: [
+          flowStep('NPU 0 经 PCIe 上行到 PCIe SW 1。', 700, [
+            [firstCard, 246], [firstCard, 216], [firstCardSwitch, 216], [firstCardSwitch, 202]
+          ]),
+          flowStep('本机 PCIe 交换将数据送往第三方网卡。', 1050, [
+            [firstCardSwitch - 72, 177], [47, 177], [47, 384], [firstCardSwitch - 70, 384]
+          ]),
+          ...roceSteps(firstCardSwitch, cardLinks.nicBottom, cardLinks.railY, '本端第三方网卡', '另一主机')
+        ]
+      }
+    },
+    legacy: {
+      title: 'A2/A3 对照 · 源 NPU → HCCS → 对端 NPU',
+      plane: 'legacy',
+      completed: 'SDMA 搬运的数据已通过 HCCS 到达对端 NPU。',
+      steps: [
+        flowStep('STARS 调度已提交的 SDMA 搬运任务。', 650, [legacyEndpoints[0]]),
+        flowStep('SDMA 经 HCCS 超平面把数据搬到对端。', 1650, legacyEndpoints)
+      ]
+    }
+  };
+
+  function drawLegacyReference() {
+    enclosure(29, 4, 797, 82, 'A2/A3 对照 · HCCS 超平面');
+    wire(legacyEndpoints, 'legacy', 2);
+    label('HCCS', 463, 39, { color: palette.legacy.line });
+    block(250, 39, 124, 34, '源 NPU', '', 'legacy');
+    block(552, 39, 124, 34, '对端 NPU', '', 'legacy');
+  }
+
+  function traceFlowStep(step, fraction) {
+    const distance = step.length * fraction;
+    let end = step.start;
+    flowContext.beginPath();
+    flowContext.moveTo(...step.start);
+    for (const segment of step.segments) {
+      const progress = Math.min(1, (distance - segment.offset) / segment.distance);
+      if (progress <= 0) break;
+      end = [
+        segment.fromX + (segment.toX - segment.fromX) * progress,
+        segment.fromY + (segment.toY - segment.fromY) * progress
+      ];
+      flowContext.lineTo(...end);
+      if (progress < 1) break;
+    }
+    return end;
+  }
+
+  function paintFlow() {
+    flowContext.clearRect(0, 0, width, height + legacyHeight);
+    if (!activeFlow) return;
+    const { demo, elapsed } = activeFlow;
+    const color = palette[demo.plane].line;
+    flowContext.save();
+    flowContext.strokeStyle = color;
+    flowContext.lineCap = 'round';
+    flowContext.lineJoin = 'round';
+    flowContext.globalAlpha = .48;
+    flowContext.lineWidth = 2.6;
+    for (const step of demo.steps) {
+      traceFlowStep(step, 1);
+      flowContext.stroke();
+    }
+    flowContext.globalAlpha = 1;
+    flowContext.lineWidth = 3.8;
+    let spent = 0;
+    let packet;
+    for (const step of demo.steps) {
+      const fraction = Math.min(1, (elapsed - spent) / step.duration);
+      packet = traceFlowStep(step, fraction);
+      flowContext.stroke();
+      spent += step.duration;
+      if (elapsed < spent) break;
+    }
+    if (packet) {
+      flowContext.beginPath();
+      flowContext.arc(...packet, 5.5, 0, Math.PI * 2);
+      flowContext.fillStyle = '#f8fdff';
+      flowContext.shadowColor = color;
+      flowContext.shadowBlur = 11;
+      flowContext.fill();
+      flowContext.lineWidth = 2;
+      flowContext.stroke();
+    }
+    flowContext.restore();
+    return packet;
+  }
+
+  function stopFlow() {
+    if (!activeFlow) return;
+    cancelAnimationFrame(activeFlow.frameId);
+    activeFlow = null;
+    flowControls.hidden = true;
+    flowTitle.textContent = '';
+    flowStatus.textContent = '';
+    paintFlow();
+  }
+
+  function playRoute(reveal = true) {
+    stopFlow();
+    const plane = currentRoute.plane;
+    const overview = currentLevel === 'overview' && currentView !== 'card';
+    const demoKey = currentView === 'pod' && currentLevel === 'node' ? 'podNode' : currentView;
+    const demo = plane === 'legacy' ? demos.legacy : overview ? overviewDemo(plane) : demos[demoKey][plane];
+    const duration = demo.steps.reduce((sum, step) => sum + step.duration, 0);
+    const cycle = duration + 850;
+    const flow = { demo, elapsed: 0, frameId: 0, step: null };
+    activeFlow = flow;
+    const location = plane !== 'legacy' && !overview && currentView !== 'card' ? viewTitle() + ' · ' : '';
+    flowTitle.textContent = pathNodes[currentRoute.nodes[1]].textContent + ' · ' + location + demo.title;
+    flowControls.hidden = false;
+    redraw();
+    if (reveal && window.matchMedia('(max-width: 1100px)').matches) {
+      graphScroll.closest('.graph').scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
+    graphScroll.scrollLeft = 0;
+    const start = performance.now();
+
+    function advance(now) {
+      const staticPath = reducedMotion.matches;
+      flow.elapsed = staticPath ? duration : Math.min(duration, (now - start) % cycle);
+      let end = 0;
+      const step = demo.steps.find(item => {
+        end += item.duration;
+        return flow.elapsed < end;
+      });
+      if (step !== flow.step) {
+        flow.step = step;
+        flowStatus.textContent = step?.caption ?? (staticPath ? '静态展示。' : '') + demo.completed;
+      }
+      const packet = paintFlow();
+      if (packet && !staticPath && graphScroll.scrollWidth > graphScroll.clientWidth && !hitTargets.contains(document.activeElement)) {
+        graphScroll.scrollLeft = packet[0] / width * canvas.clientWidth - graphScroll.clientWidth / 2;
+      }
+      if (!staticPath) flow.frameId = requestAnimationFrame(advance);
+    }
+
+    advance(start);
+  }
+
+  function redraw() {
+    const showLegacy = activeFlow?.demo.plane === 'legacy';
+    const drawingHeight = showLegacy ? height + legacyHeight : height;
+    canvas.parentElement.style.setProperty('--diagram-height', drawingHeight);
+    hitTargets.style.top = (showLegacy ? legacyHeight / drawingHeight * 100 : 0) + '%';
+    const density = Math.min(3, Math.max(1, window.devicePixelRatio));
+    const renderedWidth = canvas.getBoundingClientRect().width * density;
+    const scale = renderedWidth / width;
+    canvas.width = Math.round(renderedWidth);
+    canvas.height = Math.round(drawingHeight * scale);
+    context.setTransform(canvas.width / width, 0, 0, canvas.height / drawingHeight, 0, 0);
+    if (showLegacy) {
+      drawLegacyReference();
+      context.translate(0, legacyHeight);
+    }
+    drawCurrentView();
+    flowCanvas.width = canvas.width;
+    flowCanvas.height = canvas.height;
+    flowContext.setTransform(canvas.width / width, 0, 0, canvas.height / drawingHeight, 0, 0);
+    paintFlow();
+  }
+
+  function drawPathConnectors() {
+    const bounds = pathLayers.getBoundingClientRect();
+    pathConnectors.forEach((connector, index) => {
+      connector.hidden = !currentRoute;
+      if (!currentRoute) return;
+      const first = pathNodes[currentRoute.nodes[index]].getBoundingClientRect();
+      const second = pathNodes[currentRoute.nodes[index + 1]].getBoundingClientRect();
+      const x = first.left + first.width / 2;
+      const y = first.bottom + 1;
+      const dx = second.left + second.width / 2 - x;
+      const dy = second.top - 2 - y;
+      connector.style.left = (x - bounds.left) + 'px';
+      connector.style.top = (y - bounds.top) + 'px';
+      connector.style.width = Math.hypot(dx, dy) + 'px';
+      connector.style.transform = 'rotate(' + Math.atan2(dy, dx) + 'rad)';
+    });
+  }
+
+  function updateTopologyRoute() {
+    const graphRoute = document.getElementById('graph-route');
+    const overview = currentLevel === 'overview' && currentView !== 'card';
+    const hint = overview ? '点击' + (currentView === 'pod' ? '任一计算柜' : '任一 AI Server') + '，查看节点内部。'
+      : currentLevel === 'cabinet' ? '点击计算板，查看板内节点。' : '';
+    graphRoute.hidden = !currentRoute && !hint;
+    if (currentRoute) {
+      let target = views[currentView].routeTargets[currentRoute.plane];
+      if (currentRoute.plane === 'up' && currentView !== 'card') {
+        const scope = currentView === 'pod' ? '柜' : 'Server';
+        target = overview ? '跨' + scope + ' UB Clos' : currentLevel === 'cabinet' ? '柜内计算板间 UB Clos' : '节点内 UB FullMesh';
+      }
+      const text = target
+        ? routePlanes[currentRoute.plane] + ' · ' + target
+        : 'HCCS 属于旧代互联方案。当前昇腾 950 拓扑以灵衢 UB 展示超平面。';
+      graphRoute.textContent = hint ? text + '。' + hint : text;
+    } else {
+      graphRoute.textContent = hint;
+    }
+    redraw();
+    graphScroll.scrollLeft = currentRoute?.plane === 'out' ? graphScroll.scrollWidth - graphScroll.clientWidth : 0;
+  }
+
+  function setRoute(route) {
+    stopFlow();
+    currentRoute = route;
+    const plane = route?.plane ?? 'all';
+    const selectedNodes = route?.nodes ?? [];
+    pathPanel.dataset.active = plane;
+    for (const button of pathButtons) {
+      button.setAttribute('aria-pressed', String(selectedNodes.includes(button.dataset.node)));
+    }
+    for (const button of filters) {
+      button.setAttribute('aria-pressed', String(button.dataset.plane === plane));
+    }
+    const pathPlane = document.getElementById('path-plane');
+    pathPlane.hidden = !route;
+    pathPlane.textContent = route ? routePlanes[plane] : '';
+    document.getElementById('path-chain').textContent = selectedNodes.map(node => pathNodes[node].textContent).join(' → ');
+    document.getElementById('path-description').textContent = route?.description ?? '选择一个组件，查看它参与的示例通信路径。';
+    drawPathConnectors();
+    updateTopologyRoute();
+  }
+
+  function drawDeviceTargets() {
+    const overview = currentLevel === 'overview' && currentView !== 'card';
+    const cabinet = currentView === 'pod' && currentLevel === 'cabinet';
+    const boxes = overview ? overviewDevices[currentView] : cabinet
+      ? podBoards.map(x => ({ x: x - 78, y: 259, w: 156, h: 96 })) : [];
+    hitTargets.replaceChildren(...boxes.map((box, index) => {
+      const name = overview ? deviceName(currentView, index) : '计算板 ' + (visibleBoardIndexes[index] + 1);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'diagram-hit-target';
+      button.dataset.a5Device = String(index);
+      button.title = '查看' + name + '的节点内部';
+      button.setAttribute('aria-label', button.title);
+      button.style.left = (box.x / width * 100) + '%';
+      button.style.top = (box.y / height * 100) + '%';
+      button.style.width = (box.w / width * 100) + '%';
+      button.style.height = (box.h / height * 100) + '%';
+      button.addEventListener('click', event => {
+        if (overview && currentView === 'pod') selectedBoard = 0;
+        if (overview) selectedDevice[currentView] = index;
+        else selectedBoard = visibleBoardIndexes[index];
+        showLevel('node');
+        if (event.detail === 0) levelControls.querySelector('[data-a5-level=node]').focus({ preventScroll: true });
+      });
+      return button;
+    }));
+  }
+
+  const boardButtons = Array.from({ length: 8 }, (_, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '计算板 ' + (index + 1);
+    button.dataset.a5Board = String(index);
+    button.addEventListener('click', () => {
+      selectedBoard = index;
+      showLevel('node');
+    });
+    boardPicker.append(button);
+    return button;
+  });
+
+  function renderView() {
+    const data = views[currentView];
+    const title = viewTitle();
+    const isPodNode = currentView === 'pod' && currentLevel === 'node';
+    const isOverview = currentView !== 'card' && currentLevel === 'overview';
+    for (const tab of tabs) {
+      const selected = tab.dataset.view === currentView;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    document.getElementById('workspace').setAttribute('aria-labelledby', 'tab-' + currentView);
+    levelControls.hidden = currentView === 'card';
+    levelButtons[0].textContent = currentView === 'pod' ? 'POD 拓扑' : 'Server 组网';
+    levelButtons[1].hidden = currentView !== 'pod';
+    for (const button of levelButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.a5Level === currentLevel));
+    }
+    boardPicker.hidden = !isPodNode;
+    document.getElementById('a5-rack-context').textContent = deviceName('pod');
+    for (const [index, button] of boardButtons.entries()) {
+      button.setAttribute('aria-pressed', String(index === selectedBoard));
+    }
+    document.getElementById('form-title').textContent = title;
+    document.getElementById('form-summary').textContent = isOverview
+      ? (currentView === 'pod' ? '按单柜 64 NPU 配置画出 3 个代表性计算柜。柜间由灵衢 UB Clos 互联。'
+        : '画出 4 台代表性 AI Server。超平面经 UB Clos 扩展，参数面通过 RoCE 连接对端。')
+      : isPodNode ? '单块计算板的 8 个 NPU 通过 UB 组成 1D FullMesh，板间流量上行到柜内交换设备。' : data.summary;
+    document.getElementById('up-copy').textContent = data.up;
+    document.getElementById('out-copy').textContent = data.out;
+    document.getElementById('host-title').textContent = data.hostTitle;
+    document.getElementById('host-copy').textContent = isPodNode ? '本计算板上有 2 颗 CPU 和 8 个 NPU。' : data.host;
+    const description = isOverview
+      ? '代表性设备分别接入 UB Clos 和 RoCE。可点击图中设备进入节点内部。'
+      : isPodNode ? '选中计算板内八个 NPU 通过 UB 全互联，局部示例展示 D0 经 1825 网卡组接入参数面。'
+      : data.description;
+    document.getElementById('diagram-description').textContent = description;
+    canvas.setAttribute('aria-label', title + '拓扑');
+    const specs = isPodNode ? [['选中计算板', '8 NPU + 2 CPU'], ['板内互联', '1D FullMesh']] : data.specs;
+    document.getElementById('form-specs').replaceChildren(...specs.map(([term, value]) => {
+      const holder = document.createElement('div');
+      const name = document.createElement('dt');
+      const detail = document.createElement('dd');
+      name.textContent = term;
+      detail.textContent = value;
+      holder.append(name, detail);
+      return holder;
+    }));
+    drawDeviceTargets();
+    updateTopologyRoute();
+  }
+
+  function showLevel(level) {
+    stopFlow();
+    currentLevel = level;
+    if (level !== 'overview' && (!currentRoute || currentRoute.plane === 'legacy')) {
+      setRoute(routes.mte);
+    }
+    renderView();
+    if (currentRoute) playRoute(false);
+  }
+
+  function activateView(key) {
+    stopFlow();
+    currentView = key;
+    currentLevel = 'overview';
+    renderView();
+    if (!currentRoute) setRoute(routes.mte);
+    playRoute(false);
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => activateView(tab.dataset.view));
+    tab.addEventListener('keydown', event => {
+      const nextIndexes = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1
+      };
+      const next = nextIndexes[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      tabs[next].focus();
+      activateView(tabs[next].dataset.view);
+    });
+  });
+
+  const initiatorRoutes = { aicore: routes.mte, stars: routes.hccs, aicpu: routes.aicpu };
+  for (const button of pathButtons) {
+    button.addEventListener('click', () => {
+      const node = button.dataset.node;
+      const route = initiatorRoutes[node] ?? (currentRoute?.nodes.includes(node)
+        ? currentRoute
+        : Object.values(routes).find(example => example.nodes.includes(node)));
+      setRoute(route);
+      playRoute();
+    });
+  }
+
+  const defaultRoutes = { all: null, up: routes.mte, out: routes.rdma };
+  for (const filter of filters) {
+    filter.addEventListener('click', () => {
+      const plane = filter.dataset.plane;
+      setRoute(currentRoute?.plane === plane ? currentRoute : defaultRoutes[plane]);
+    });
+  }
+
+  for (const button of levelButtons) {
+    button.addEventListener('click', () => showLevel(button.dataset.a5Level));
+  }
+  reducedMotion.addEventListener('change', () => {
+    if (activeFlow) playRoute(false);
+  });
+  new ResizeObserver(drawPathConnectors).observe(pathLayers);
+  window.addEventListener('resize', redraw);
+  renderView();
+</script>
+<script>
+  (() => {
+    const byId = id => document.getElementById(id);
+    const canvas = byId('a3-diagram');
+    const ctx = canvas.getContext('2d');
+    const scroller = byId('a3-scroll');
+    const heading = byId('a3-flow-title');
+    const phase = byId('a3-phase');
+    const tabPanel = byId('a3-view');
+    const topologyButton = byId('a3-show-topology');
+    const internalButton = byId('a3-show-node');
+    const targets = byId('a3-targets');
+    const nodeChoices = byId('a3-node-choices');
+    const tabs = [...document.querySelectorAll('[data-a3-view]')];
+    const rackNodeButtons = [...nodeChoices.querySelectorAll('[data-a3-node]')];
+    const pathPanel = byId('a3-paths');
+    const pathLayers = byId('a3-path-layers');
+    const partButtons = [...pathLayers.querySelectorAll('[data-a3-part]')];
+    const partByName = Object.fromEntries(partButtons.map(button => [button.dataset.a3Part, button]));
+    const connectors = [...pathLayers.querySelectorAll('.path-connector')];
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const width = 840;
+    const height = 402;
+    const electric = '#59e1cb';
+    const optical = '#c5a3ff';
+    const roce = '#ffb96e';
+    const nodeL1 = Array.from({ length: 7 }, (_, i) => 99 + i * 107);
+    const nodeNpus = Array.from({ length: 8 }, (_, i) => 80 + i * 97);
+    const planes = Array.from({ length: 7 }, (_, i) => {
+      const x = 38 + i * 111;
+      return { x, spines: Array.from({ length: 16 }, (_, j) => [x + 22 + (j % 4) * 17, 93 + Math.floor(j / 4) * 17]) };
+    });
+    const examplePlane = 3;
+    const spine = planes[examplePlane].spines[9];
+    const left = 178;
+    const right = 662;
+    const localSwitch = nodeL1[examplePlane];
+    const rackBoxes = Array.from({ length: 12 }, (_, index) => ({
+      x: 49 + index % 4 * 129, y: 107 + Math.floor(index / 4) * 84, w: 113, h: 70
+    }));
+    const serverBoxes = Array.from({ length: 4 }, (_, index) => ({
+      x: 40 + index * 196, y: 270, w: 171, h: 96
+    }));
+    const serverFabrics = {
+      ub: { x: 232, portY: 144, railY: 187, color: optical },
+      roce: { x: 608, portY: 144, railY: 222, color: roce }
+    };
+    const views = {
+      pod: {
+        tab: 'POD 拓扑',
+        title: 'POD 整柜布局',
+        hint: '点击任一计算柜，查看柜内计算节点。',
+        summary: '计算柜放计算节点和节点内 L1。总线柜集中放 L2 交换设备。每个计算柜有 4 个计算节点。',
+        specs: [['计算柜', '12 柜'], ['总线柜', '4 柜'], ['计算节点', '48 个'], ['算力规模', '384 NPU']],
+        notes: ['每柜有 32 个 NPU。', '全超节点共有 336 颗 L1 和 112 颗 L2 交换芯片。']
+      },
+      server: {
+        tab: 'Server 组网',
+        title: 'Server 多机组网',
+        hint: '点击任一服务器，查看对应计算节点内部。',
+        summary: '以 Atlas 800I A3 为例，图中展开 4 台代表性服务器。机间可通过总线组网，也可接入 RoCE 参数面。',
+        specs: [['单台服务器', '8 NPU + 4 CPU'], ['总线端口', '56 × 400GE'], ['RoCE 端口', '8 × 400GE'], ['机箱', '10U 机架服务器']],
+        notes: ['图中每条上行代表一组链路。', 'RoCE 与灵衢超平面可以并存。']
+      },
+      node: {
+        title: '计算节点内部',
+        hint: '点击 AI Core 或 MTE，查看同节点 NPU 的搬运路径。',
+        summary: 'CloudMatrix384 代表性节点内，每个 NPU 接入 7 颗 L1。同节点的两个 NPU 可选一颗共同的 L1 转发。',
+        specs: [['昇腾 910C', '8 NPU'], ['鲲鹏 920', '4 CPU'], ['节点内交换', '7 颗 L1'], ['同节点示例', '1 颗交换芯片']],
+        notes: ['节点内的 NPU 与 L1 之间走短距电互联。', '7 颗 L1 各自对应一个 L2 子平面。']
+      },
+      clos: {
+        tab: 'Clos 拓扑',
+        title: 'L1/L2 两级 Clos',
+        hint: '点击 STARS、SDMA、HCCS 或 UB，查看跨柜数据流。',
+        summary: '示意展开子平面 4 和两个代表性计算节点。两边的 L1 4 都接入这个平面里的 16 颗 L2。',
+        specs: [['独立子平面', '7 个'], ['每个子平面', '16 颗 L2'], ['跨柜段', 'L1 ↔ L2 光互联'], ['跨柜示例', '3 颗交换芯片']],
+        notes: ['同一子平面的每颗 L2 接入全部 48 个节点对应的 L1。', '跨柜两端仍在同一个超节点的 UB 超平面内，属于 Scale-Up。']
+      }
+    };
+    const paths = {
+      local: {
+        kind: 'local', plane: 'up', parts: ['aicore', 'mte', 'hccs'],
+        description: 'AI Core 发起 MTE 搬运。数据经一颗 L1 到达同节点的目标 NPU。'
+      },
+      cross: {
+        kind: 'cross', plane: 'up', parts: ['stars', 'sdma', 'hccs'],
+        description: 'STARS 调度 SDMA 任务。超平面跨柜时，数据依次经过源 L1、总线柜 L2 和目标 L1。'
+      },
+      roce: {
+        kind: 'roce', plane: 'out', parts: ['aicpu', 'rdma', 'roce'],
+        description: 'AI CPU 编排任务，RDMA 数据从本端 RoCE 端口发出，经参数面交换网络到达另一台服务器。'
+      },
+      udma: {
+        kind: 'udma', plane: 'legacy', parts: ['udma'],
+        description: '当前示例的 UDMA 支持对应 A5 的昇腾 950。A3 的本图可通过 MTE、SDMA 或 RDMA 查看数据流。'
+      }
+    };
+    const componentDefaults = {
+      aicore: paths.local, mte: paths.local, stars: paths.cross, sdma: paths.cross,
+      aicpu: paths.roce, rdma: paths.roce, roce: paths.roce, udma: paths.udma
+    };
+    const state = { shape: 'pod', internal: false, rack: 0, rackNode: 0, server: 0, path: null };
+    let view = 'pod';
+    let route = null;
+    let frame = 0;
+    let started = 0;
+
+    function nodeTitle() {
+      if (state.shape === 'server') return 'Server ' + (state.server + 1) + ' · 计算节点';
+      if (state.shape === 'clos') return '源端计算节点';
+      return '计算柜 ' + (state.rack + 1) + ' · 节点 ' + (state.rackNode + 1);
+    }
+
+    function panel(x, y, w, h, fill, stroke, radius = 7) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, radius);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    function write(value, x, y, size = 14, color = '#dceafb', align = 'center') {
+      ctx.fillStyle = color;
+      ctx.font = '650 ' + size + 'px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(value, x, y);
+    }
+
+    function line(from, to, color, weight = 1.4, dashed = false) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = weight;
+      ctx.lineCap = 'round';
+      if (dashed) ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(...from);
+      ctx.lineTo(...to);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function chip(name, x, y, w, h, active = false) {
+      panel(x - w / 2, y, w, h, active ? '#153f39' : '#22374d', active ? electric : '#65829d');
+      write(name, x, y + h / 2);
+    }
+
+    function drawRacks() {
+      panel(28, 24, 545, 345, '#15263a', '#56758e', 11);
+      panel(589, 24, 223, 345, '#211f3b', '#8272ac', 11);
+      write('计算柜 × 12', 48, 51, 21, '#e6f2ff', 'left');
+      write('每柜 4 个计算节点 · 32 NPU', 48, 78, 14, '#afd3ed', 'left');
+      write('总线柜 × 4', 609, 51, 21, '#eee2ff', 'left');
+      write('合计 112 颗 L2', 609, 78, 14, '#dac7ff', 'left');
+      for (let i = 0; i < 12; i += 1) {
+        const { x, y, w, h } = rackBoxes[i];
+        panel(x, y, w, h, '#192e45', '#5d91b1', 6);
+        write('计算柜 ' + (i + 1), x + 56.5, y + 14, 13);
+        for (let slot = 0; slot < 4; slot += 1) {
+          panel(x + 11, y + 27 + slot * 9, 91, 5, '#37777e', '#549a9c', 2);
+        }
+      }
+      for (let i = 0; i < 4; i += 1) {
+        const x = 610 + i % 2 * 94;
+        const y = 107 + Math.floor(i / 2) * 116;
+        panel(x, y, 83, 98, '#342851', '#9a83bf', 6);
+        write('总线柜 ' + (i + 1), x + 41.5, y + 18, 13);
+        for (let row = 0; row < 4; row += 1) {
+          panel(x + 11, y + 34 + row * 13, 61, 7, '#624f85', '#8d75af', 2);
+        }
+      }
+    }
+
+    function drawNode() {
+      panel(28, 24, 784, 350, '#15263a', '#56758e', 11);
+      write(nodeTitle() + ' · 节点内电互联', 45, 51, 18, '#e6f2ff', 'left');
+      write('鲲鹏 920', 199, 96, 15, '#a9c3d9', 'left');
+      for (let i = 0; i < 4; i += 1) chip('CPU ' + i, 322 + i * 83, 81, 72, 31);
+      write('7 颗 L1 · 各对应一个 L2 子平面', 420, 132, 15, '#c9ddf2');
+      for (const npu of nodeNpus) {
+        for (const l1 of nodeL1) line([npu, 304], [l1, 195], route ? '#294f52' : '#38787b', .85);
+      }
+      nodeL1.forEach((x, i) => chip('L1 ' + (i + 1), x, 151, 77, 44, Boolean(route && i === examplePlane)));
+      nodeNpus.forEach((x, i) => chip('NPU ' + i, x, 304, 76, 43, Boolean(route && (i === 0 || i === 7))));
+    }
+
+    function drawClos() {
+      write('总线柜 · L2 划分为 7 个独立子平面', 420, 27, 17);
+      for (const [index, plane] of planes.entries()) {
+        const selected = index === examplePlane;
+        panel(plane.x, 48, 98, 123, selected ? '#34294f' : '#24243e', selected ? optical : '#776c94');
+        write('平面 ' + (index + 1), plane.x + 49, 68, 15, selected ? '#eee2ff' : '#c8bfdc');
+        for (const [x, y] of plane.spines) {
+          panel(x - 4, y - 4, 8, 8, '#7b63a2', '#a68ec9', 2);
+        }
+      }
+      panel(30, 207, 295, 174, '#15263a', '#56758e', 10);
+      panel(515, 207, 295, 174, '#15263a', '#56758e', 10);
+      for (const x of [left, right]) {
+        for (const example of [planes[examplePlane].spines[4], spine, planes[examplePlane].spines[14]]) {
+          line([x, 241], example, route ? '#534570' : '#8c6dba', 1.5, true);
+        }
+        line([x, 284], [x, 322], route ? '#35605b' : electric, 1.8);
+        chip('L1 4', x, 241, 132, 43, Boolean(route));
+      }
+      panel(spine[0] - 5, spine[1] - 5, 10, 10, '#c5a3ff', '#f1deff', 2);
+      chip('源 NPU', left, 322, 132, 38, Boolean(route));
+      chip('目标 NPU', right, 322, 132, 38, Boolean(route));
+      write('源计算柜 · 一个计算节点', left, 371, 13);
+      write('目标计算柜 · 另一个计算节点', right, 371, 13);
+      write('每个 L1 4 接入同平面的 16 颗 L2', 420, 188, 12, '#c1addc');
+    }
+
+
+    function serverWire(index, type) {
+      const box = serverBoxes[index];
+      const fabric = serverFabrics[type];
+      const portX = box.x + box.w / 2 + (type === 'ub' ? -28 : 28);
+      return [[portX, box.y], [portX, fabric.railY], [fabric.x, fabric.railY], [fabric.x, fabric.portY]];
+    }
+
+    function makeLeg(points, color, caption) {
+      const distances = points.slice(1).map(([x, y], i) => Math.hypot(x - points[i][0], y - points[i][1]));
+      return { points, color, caption, distances, length: distances.reduce((sum, value) => sum + value, 0) };
+    }
+
+    function trace(leg, fraction, color, weight) {
+      let remaining = leg.length * fraction;
+      let point = leg.points[0];
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = weight;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (leg.color !== electric) ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(...point);
+      for (const [i, distance] of leg.distances.entries()) {
+        if (remaining <= 0) break;
+        const [x, y] = leg.points[i];
+        const [nextX, nextY] = leg.points[i + 1];
+        const progress = Math.min(1, remaining / distance);
+        point = [x + (nextX - x) * progress, y + (nextY - y) * progress];
+        ctx.lineTo(...point);
+        remaining -= distance;
+      }
+      ctx.stroke();
+      ctx.restore();
+      return point;
+    }
+
+    function drawServers() {
+      write('Atlas 800I A3 · 4 台代表性服务器', 420, 31, 18);
+      for (let index = 0; index < serverBoxes.length; index += 1) {
+        trace(makeLeg(serverWire(index, 'ub'), optical), 1, route ? '#54476f' : '#8b70bd', 1.45);
+        trace(makeLeg(serverWire(index, 'roce'), roce), 1, route ? '#5c493a' : '#bd8657', 1.45);
+      }
+      panel(72, 69, 320, 75, '#29223f', '#a489d5', 9);
+      write('灵衢 L2 交换网络', serverFabrics.ub.x, 94, 17);
+      write('超平面 · Scale-Up', serverFabrics.ub.x, 118, 13, optical);
+      panel(448, 69, 320, 75, '#38281f', '#d09565', 9);
+      write('RoCE 交换网络', serverFabrics.roce.x, 94, 17);
+      write('参数面 · Scale-Out', serverFabrics.roce.x, 118, 13, roce);
+      for (const [index, box] of serverBoxes.entries()) {
+        const x = box.x + box.w / 2;
+        panel(box.x, box.y, box.w, box.h, '#192e45', '#5d91b1', 7);
+        write('Server ' + (index + 1), x, box.y + 29, 16);
+        write('8 NPU · 4 CPU', x, box.y + 57, 13, '#b3d3e8');
+        write('10U', x, box.y + 77, 12, '#b3d3e8');
+      }
+    }
+
+    function localDemo() {
+      return {
+        title: '同节点 · NPU 0 → L1 4 → NPU 7',
+        completed: '数据到达 ' + nodeTitle() + ' 的 NPU 7，经过 1 颗 L1。',
+        legs: [
+          makeLeg([[nodeNpus[0], 304], [localSwitch, 195]], electric, 'NPU 0 经节点内电链路把数据发给 L1 4。'),
+          makeLeg([[localSwitch, 195], [nodeNpus[7], 304]], electric, 'L1 4 将数据转发给同节点的 NPU 7。')
+        ]
+      };
+    }
+
+    function closDemo() {
+      return {
+        title: '跨柜 · 源 NPU → 源 L1 → L2 → 目标 L1 → 目标 NPU',
+        completed: '数据到达另一柜的目标 NPU，共经过 3 颗交换芯片。',
+        legs: [
+          makeLeg([[left, 322], [left, 284]], electric, '源 NPU 经节点内电链路接入源侧 L1 4。'),
+          makeLeg([[left, 241], spine], optical, '源侧 L1 4 经光链路，将数据发到总线柜内的一颗 L2。'),
+          makeLeg([spine, [right, 241]], optical, 'L2 经光链路，把数据转发到另一计算柜的目标 L1 4。'),
+          makeLeg([[right, 284], [right, 322]], electric, '目标 L1 4 经节点内电链路交付数据。')
+        ]
+      };
+    }
+
+    function rackPath(index, railY, busX) {
+      const box = rackBoxes[index];
+      const portX = box.x + box.w;
+      const portY = box.y + box.h / 2;
+      const gutter = portX + 8;
+      return [[portX, portY], [gutter, portY], [gutter, railY], [busX, railY], [busX, 321]];
+    }
+
+    function podDemo() {
+      const source = state.rack;
+      const destination = (source + 1) % rackBoxes.length;
+      const start = '计算柜 ' + (source + 1);
+      const end = '计算柜 ' + (destination + 1);
+      return {
+        title: start + '（L1）→ 总线柜 3（L2）→ ' + end + '（L1）',
+        completed: '数据到达 ' + end + ' 内的目标 NPU。两段柜间链路都属于超平面。',
+        legs: [
+          makeLeg(rackPath(source, 390, 644), optical, '源 NPU 经柜内 L1 上行，进入总线柜内的 L2。'),
+          makeLeg(rackPath(destination, 378, 659).reverse(), optical, 'L2 经光链路转发到目标柜的 L1，再交付目标 NPU。')
+        ]
+      };
+    }
+
+    function serverDemo(type) {
+      const source = state.server;
+      const destination = (source + 1) % serverBoxes.length;
+      const fabric = serverFabrics[type];
+      const start = 'Server ' + (source + 1);
+      const end = 'Server ' + (destination + 1);
+      const isUb = type === 'ub';
+      const network = isUb ? 'L2 交换网络' : 'RoCE 交换网络';
+      return {
+        title: start + ' → ' + network + ' → ' + end,
+        completed: '数据抵达 ' + end + ' 内的目标 NPU。',
+        legs: [
+          makeLeg(serverWire(source, type), fabric.color, isUb
+            ? '源 NPU 经过本机 L1，从总线上行到 L2。'
+            : '源 NPU 的数据通过本机 RoCE 端口进入参数面。'),
+          makeLeg(serverWire(destination, type).reverse(), fabric.color, isUb
+            ? 'L2 经总线转发到目标服务器的 L1，再到目标 NPU。'
+            : 'RoCE 交换网络将数据转到对端服务器的 RoCE 端口。')
+        ]
+      };
+    }
+
+    const diagrams = { pod: drawRacks, server: drawServers, node: drawNode, clos: drawClos };
+
+    function paint(progress = null) {
+      ctx.clearRect(0, 0, width, height);
+      diagrams[view]();
+      if (!route) return null;
+      let point;
+      let color;
+      for (const [index, leg] of route.legs.entries()) {
+        const muted = leg.color === electric ? '#36776e' : leg.color === roce ? '#8c674a' : '#8065a8';
+        trace(leg, 1, muted, 2.3);
+        if (progress === null || progress < index) continue;
+        color = leg.color;
+        point = trace(leg, Math.min(1, progress - index), color, 3.7);
+      }
+      if (!point) return null;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(...point, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f8fdff';
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 11;
+      ctx.fill();
+      ctx.restore();
+      return point;
+    }
+
+    function resize() {
+      const density = Math.min(3, Math.max(1, window.devicePixelRatio));
+      const renderedWidth = canvas.getBoundingClientRect().width * density;
+      canvas.width = Math.round(renderedWidth);
+      canvas.height = Math.round(height * renderedWidth / width);
+      ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+      paint(route ? route.legs.length : null);
+    }
+
+    function tick(now) {
+      const legTime = view === 'node' || view === 'clos' ? 880 : 1450;
+      const transferTime = legTime * route.legs.length;
+      const stationary = reducedMotion.matches;
+      const elapsed = stationary ? transferTime : (now - started) % (transferTime + 850);
+      const index = Math.floor(elapsed / legTime);
+      const caption = route.legs[index]?.caption ?? route.completed;
+      if (phase.textContent !== caption) phase.textContent = caption;
+      const point = paint(Math.min(route.legs.length, elapsed / legTime));
+      if (!stationary && point && scroller.scrollWidth > scroller.clientWidth && !targets.contains(document.activeElement)) {
+        scroller.scrollLeft = point[0] / width * canvas.clientWidth - scroller.clientWidth / 2;
+      }
+      if (!stationary) frame = requestAnimationFrame(tick);
+    }
+
+    function drawConnectors() {
+      const chain = state.path?.parts ?? [];
+      const bounds = pathLayers.getBoundingClientRect();
+      connectors.forEach((connector, index) => {
+        connector.hidden = chain.length < 3;
+        if (connector.hidden) return;
+        const from = partByName[chain[index]].getBoundingClientRect();
+        const to = partByName[chain[index + 1]].getBoundingClientRect();
+        const x = from.left + from.width / 2;
+        const y = from.bottom + 1;
+        const dx = to.left + to.width / 2 - x;
+        const dy = to.top - 2 - y;
+        connector.style.left = (x - bounds.left) + 'px';
+        connector.style.top = (y - bounds.top) + 'px';
+        connector.style.width = Math.hypot(dx, dy) + 'px';
+        connector.style.transform = 'rotate(' + Math.atan2(dy, dx) + 'rad)';
+      });
+    }
+
+    function updatePathPanel() {
+      const path = state.path;
+      pathPanel.dataset.active = path?.plane ?? 'none';
+      for (const button of partButtons) {
+        button.setAttribute('aria-pressed', String(path?.parts.includes(button.dataset.a3Part) ?? false));
+      }
+      const plane = byId('a3-path-plane');
+      plane.hidden = !path;
+      const headings = { up: '超平面 / Scale-Up', out: '参数面 / Scale-Out', legacy: 'A5 功能对照' };
+      plane.textContent = path ? headings[path.plane] : '';
+      byId('a3-path-description').textContent = path?.description ?? '选择一个组件，查看它参与的示例路径。';
+      drawConnectors();
+    }
+
+    function openNode(index) {
+      if (state.shape === 'pod' && index !== undefined) {
+        state.rack = index;
+        state.rackNode = 0;
+      }
+      if (state.shape === 'server' && index !== undefined) state.server = index;
+      state.internal = true;
+      state.path = paths.local;
+      render();
+    }
+
+    function drawTargets() {
+      const boxes = view === 'pod' ? rackBoxes : view === 'server' ? serverBoxes : [];
+      targets.replaceChildren(...boxes.map((box, index) => {
+        const button = document.createElement('button');
+        const name = view === 'pod' ? '计算柜 ' + (index + 1) : 'Server ' + (index + 1);
+        button.type = 'button';
+        button.className = 'diagram-hit-target';
+        button.dataset.a3Target = String(index);
+        button.setAttribute('aria-label', '查看' + name + '的节点内部');
+        button.title = '查看' + name + '的节点内部';
+        button.style.left = (box.x / width * 100) + '%';
+        button.style.top = (box.y / height * 100) + '%';
+        button.style.width = (box.w / width * 100) + '%';
+        button.style.height = (box.h / height * 100) + '%';
+        button.addEventListener('click', event => {
+          openNode(index);
+          if (event.detail === 0) internalButton.focus({ preventScroll: true });
+        });
+        return button;
+      }));
+    }
+
+    function render() {
+      cancelAnimationFrame(frame);
+      view = state.internal ? 'node' : state.shape;
+      const data = views[view];
+      route = null;
+      if (state.path?.kind === 'local') route = localDemo();
+      if (state.path?.kind === 'cross') {
+        route = state.shape === 'pod' ? podDemo() : state.shape === 'server' ? serverDemo('ub') : closDemo();
+      }
+      if (state.path?.kind === 'roce') route = serverDemo('roce');
+
+      for (const tab of tabs) {
+        const selected = tab.dataset.a3View === state.shape;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+      }
+      tabPanel.setAttribute('aria-labelledby', 'a3-tab-' + state.shape);
+      topologyButton.textContent = views[state.shape].tab;
+      topologyButton.setAttribute('aria-pressed', String(!state.internal));
+      internalButton.setAttribute('aria-pressed', String(state.internal));
+      nodeChoices.hidden = !state.internal || state.shape !== 'pod';
+      byId('a3-rack-context').textContent = '计算柜 ' + (state.rack + 1);
+      for (const button of rackNodeButtons) {
+        button.setAttribute('aria-pressed', String(Number(button.dataset.a3Node) === state.rackNode));
+      }
+      const title = state.internal ? nodeTitle() : data.title;
+      canvas.setAttribute('aria-label', 'Atlas A3 ' + title);
+      heading.textContent = route?.title ?? title;
+      phase.textContent = data.hint;
+      byId('a3-detail-title').textContent = title;
+      byId('a3-summary').textContent = data.summary;
+      byId('a3-specs').replaceChildren(...data.specs.map(([term, value]) => {
+        const box = document.createElement('div');
+        const label = document.createElement('dt');
+        const detail = document.createElement('dd');
+        label.textContent = term;
+        detail.textContent = value;
+        box.append(label, detail);
+        return box;
+      }));
+      byId('a3-steps').replaceChildren(...data.notes.map(note => {
+        const item = document.createElement('li');
+        item.textContent = note;
+        return item;
+      }));
+      updatePathPanel();
+      drawTargets();
+      scroller.scrollLeft = 0;
+      resize();
+      if (route) {
+        started = performance.now();
+        tick(started);
+      }
+    }
+
+    function openTopology(shape = state.shape) {
+      state.shape = shape;
+      state.internal = false;
+      state.path = null;
+      render();
+    }
+
+    function selectComponent(name) {
+      if (name === 'hccs' || name === 'ub') {
+        const previous = state.path?.plane === 'up' ? state.path : paths.cross;
+        const suffix = name === 'ub' ? ' 论文将 A3 超平面称为 UB，CANN 链路配置中也使用 HCCS。' : '';
+        state.path = {
+          ...previous,
+          parts: [...previous.parts.slice(0, 2), name],
+          description: paths[previous.kind].description + suffix
+        };
+      } else {
+        state.path = componentDefaults[name];
+      }
+      if (state.path.kind !== 'udma') state.internal = state.path.kind === 'local';
+      if (state.path.kind === 'roce') state.shape = 'server';
+      render();
+      if (route && window.matchMedia('(max-width: 1100px)').matches) {
+        scroller.closest('.graph').scrollIntoView({ block: 'start', behavior: 'instant' });
+      }
+    }
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => openTopology(tab.dataset.a3View));
+      tab.addEventListener('keydown', event => {
+        const positions = {
+          ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          ArrowRight: (index + 1) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1
+        };
+        const next = positions[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        tabs[next].focus();
+        openTopology(tabs[next].dataset.a3View);
+      });
+    });
+    topologyButton.addEventListener('click', () => openTopology());
+    internalButton.addEventListener('click', () => openNode());
+    for (const button of rackNodeButtons) {
+      button.addEventListener('click', () => {
+        state.rackNode = Number(button.dataset.a3Node);
+        openNode();
+      });
+    }
+    for (const button of partButtons) {
+      button.addEventListener('click', () => selectComponent(button.dataset.a3Part));
+    }
+    reducedMotion.addEventListener('change', () => {
+      if (route) render();
+    });
+    new ResizeObserver(drawConnectors).observe(pathLayers);
+    window.addEventListener('resize', resize);
+    render();
+  })();
+</script>
+<script>
+  (() => {
+    const byId = id => document.getElementById(id);
+    const section = byId('vllm-comm');
+    const buttons = [...section.querySelectorAll('[data-comm-case]')];
+    const diagram = byId('comm-diagram');
+    const ascendDocs = 'https://docs.vllm.ai/projects/ascend/en/latest/';
+    const featureDocs = ascendDocs + 'user_guide/feature_guide/';
+    const cases = {
+      tp: {
+        title: 'TP 张量并行',
+        summary: '同一层拆到多张 NPU，各 rank 交换并合并部分结果。',
+        tone: 'up',
+        nodes: [['TP rank 0', '计算局部输出'], ['其他 TP ranks', '计算局部输出']],
+        edges: [['合并分片', '↔']],
+        facts: [
+          '集合通信。常见 AllReduce 合并局部结果，AllGather 拼接分片。',
+          '线性层局部输出、激活或输出分片。',
+          '同一个前向步内，进行张量并行计算的层。',
+          '多层反复发生。序列并行可用 ReduceScatter 和 AllGather 代替部分 AllReduce。'
+        ],
+        sources: [['vLLM-Ascend 序列并行', featureDocs + 'sequence_parallelism.html']]
+      },
+      ep: {
+        title: 'EP 专家并行',
+        summary: 'MoE 路由把 token 分发给负责该专家的 rank，再把专家结果送回原 rank。图中跟踪一个 token。',
+        tone: 'up',
+        nodes: [['原 rank', 'token 等待分发'], ['目标专家 rank', '执行专家计算'], ['原 rank', '合并专家结果']],
+        edges: [['Dispatch', '→'], ['Combine', '→']],
+        facts: [
+          '专家组内多对多交换。Ascend 实现包括 AllGather、AllToAll 和 MC2。',
+          'token 的 hidden state，以及专家计算结果。',
+          '每个执行路由的 MoE 层。具体后端取决于运行配置。',
+          '分发和回收都产生流量，落到各 rank 的数据量随 token 路由变化。'
+        ],
+        sources: [['vLLM-Ascend MoE 通信源码', 'https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/ops/fused_moe/moe_comm_method.py']]
+      },
+      pp: {
+        title: 'PP 流水线并行',
+        summary: '把连续模型层切成多个 stage。上一段算完，把中间结果交给下一段。',
+        tone: 'up',
+        nodes: [['Stage 0', '前一段模型层'], ['Stage 1', '后一段模型层']],
+        edges: [['Send / Recv', '→']],
+        facts: [
+          '相邻 stage 之间点对点发送。',
+          'hidden states 等中间激活张量。',
+          '开启 PP 后，每个前向步在 stage 边界交接。',
+          'stage 跨服务器时占用机间带宽。Prefill 一次处理的 token 较多时，单次激活传输通常更大。'
+        ],
+        sources: [['vLLM-Ascend 流水线并行', featureDocs + 'pipeline_parallel.html']]
+      },
+      dp: {
+        title: 'DP 数据并行',
+        summary: '稠密模型的 DP 副本各自处理请求。MoE 的多个 DP rank 可以共同参与专家层。',
+        tone: 'control',
+        nodes: [['请求路由 / 协调器', '选择副本或同步状态'], ['DP 副本', '调度并执行请求']],
+        edges: [['请求与状态', '↔']],
+        facts: [
+          '稠密模型以请求分发和调度为主。跨 DP rank 的 MoE 专家层还需要同步。',
+          '请求与调度状态。MoE 专家层还会交换 token 或中间张量。',
+          '请求进入服务时。共享专家组的 MoE 还需对齐每个前向步。',
+          '独立稠密副本之间通常没有前向张量流量。MoE 额外的张量流量由专家层并行方式决定。'
+        ],
+        sources: [['vLLM 数据并行部署', 'https://docs.vllm.ai/en/stable/serving/data_parallel_deployment/']]
+      },
+      pcp: {
+        title: 'PCP 预填充上下文并行',
+        summary: '把长 prompt 的预填充工作按序列分给多个 rank，各自处理一段 token。',
+        tone: 'up',
+        nodes: [['PCP rank 0', '计算一段 prompt'], ['其他 PCP ranks', '计算其余序列分片']],
+        edges: [['交换 K/V', '↔']],
+        facts: [
+          'PCP 组内集合通信。具体交换方式取决于 attention 后端。',
+          '当前 K/V 或压缩后的 KV 表示等 attention 数据。',
+          '长上下文 Prefill，各 rank 处理不同序列分片时。',
+          '通信随上下文和分片策略变化。数据在计算组内交换。'
+        ],
+        sources: [['vLLM-Ascend 上下文并行', featureDocs + 'context_parallel.html']]
+      },
+      dcp: {
+        title: 'DCP 解码上下文并行',
+        summary: 'KV Cache 分片留在各 rank。各 rank 先计算局部 attention，再合出完整结果。',
+        tone: 'up',
+        nodes: [['DCP rank 0', '读取本地 KV 分片'], ['其他 DCP ranks', '计算各自局部 attention']],
+        edges: [['合并局部结果', '↔']],
+        facts: [
+          'DCP 组内集合通信。交换和合并算法依 attention 后端而变。',
+          '查询分片、局部 attention 输出及 softmax 归一化统计量等。',
+          'Decode 前向中，各 rank 对各自 KV 分片计算 attention 时。',
+          '各 rank 可复用本地 KV 分片。链路承载的是协同计算所需的数据。'
+        ],
+        sources: [['vLLM-Ascend 上下文并行设计', 'https://docs.vllm.ai/projects/ascend/en/v0.30.0/developer_guide/Design_Documents/context_parallel.html']]
+      },
+      pd: {
+        title: 'P/D 分离',
+        summary: 'P 算出 prompt 的 KV Cache，D 取得所需 KV 后继续生成。箭头表示 KV 的传输方向。',
+        tone: 'out',
+        nodes: [['Prefill 实例', '处理 prompt 并生成 KV'], ['Decode 实例', '取得 KV 后生成 token']],
+        edges: [['请求的 KV 块', '→']],
+        facts: [
+          '通过 KV Connector 点对点搬运。Mooncake 有 D 端拉取和按层推送的实现。',
+          '该请求的 KV Cache 块。',
+          'Prefill 与 Decode 交接时，或随层分批传输。',
+          '数据量受序列长度、缓存布局和有效缓存命中影响。物理协议取决于 Connector 与部署配置。'
+        ],
+        sources: [['vLLM-Ascend P/D 分离设计', 'https://docs.vllm.ai/projects/ascend/en/v0.30.0/developer_guide/Design_Documents/disaggregated_prefill.html']]
+      },
+      kvpool: {
+        title: '共享 KV Cache',
+        summary: '请求命中已存储的前缀时，消费实例从共享 Store 读取可复用的 KV 块。',
+        tone: 'out',
+        nodes: [['共享 KV Store', '保存可复用前缀'], ['消费实例', '装入命中的 KV 块']],
+        edges: [['前缀 KV 块', '→']],
+        facts: [
+          'KV Pool Connector 对共享存储读写。图中展示一次命中读取。',
+          '前缀 KV Cache 块。',
+          '可复用前缀缓存命中时读取，生产实例也可按配置写入。',
+          '可减少重复 Prefill。实际流量取决于命中长度和后端。'
+        ],
+        sources: [['vLLM-Ascend Ascend Store', featureDocs + 'kv_cache_pool_ascend_store.html']]
+      },
+      epd: {
+        title: 'E/PD 多模态分离',
+        summary: '独立 Encoder 将视觉等输入编码成 embedding，再交给运行语言模型的实例。',
+        tone: 'out',
+        nodes: [['Encoder 实例', '编码图片等输入'], ['Prefill / PD 实例', '消费 embedding']],
+        edges: [['Encoder 输出', '→']],
+        facts: [
+          '通过 Encoder Cache Connector 传张量，例如 ECMooncakeConnector。',
+          '图片等多模态输入的 embedding。',
+          '独立 Encoder 完成编码后，语言模型需要对应输出时。',
+          '连同 P/D 分离部署时，Encoder embedding 和 P 到 D 的 KV 是两次不同的传输。'
+        ],
+        sources: [['vLLM-Ascend EPD 分离', featureDocs + 'epd_disaggregation.html']]
+      },
+      weights: {
+        title: '权重加载与更新',
+        summary: '启动、扩容或更新模型时，推理实例取得需要的权重。图中表示权重从来源进入推理 rank。',
+        tone: 'weight',
+        nodes: [['权重来源', '存储、已有实例或训练端'], ['推理 rank', '加载所需权重分片']],
+        edges: [['模型权重', '→']],
+        facts: [
+          '常规启动可从存储读取。NetLoader 可用 HCCL Send / Recv 传权重，热更新也有 HCCL 等后端。',
+          '模型权重或选定的权重分片。',
+          '启动、扩容或热更新时。',
+          '可以形成大流量，但通常集中在操作期间。本地加载主要占存储和主机到设备通道。'
+        ],
+        sources: [['vLLM-Ascend NetLoader', featureDocs + 'netloader.html'], ['权重更新', featureDocs + 'rl.html']]
+      },
+      eplb: {
+        title: 'EPLB 专家权重迁移',
+        summary: 'MoE 运行中重新分配专家时，把需要迁移的权重交给目标 EP rank。',
+        tone: 'weight',
+        nodes: [['原 EP rank', '持有专家权重'], ['目标 EP rank', '加载迁移的专家']],
+        edges: [['专家权重', '→']],
+        facts: [
+          'EPLB 根据专家负载调整布局，再用配置支持的传输后端迁移。',
+          '被重新分配的专家权重及相关量化参数。',
+          '启用 EPLB，且发生专家重新布局时。',
+          '形成阶段性流量。每次 MoE 前向的 token 分发仍有自己的通信。'
+        ],
+        sources: [['vLLM-Ascend EPLB', featureDocs + 'expert_parallelism_load_balancer.html']]
+      },
+      control: {
+        title: '请求和控制消息',
+        summary: '调度器、Worker 与 Connector 用消息协调请求和张量传输。',
+        tone: 'control',
+        nodes: [['调度器 / Connector', '安排请求或准备传输'], ['Worker / 对端实例', '接收任务并返回状态']],
+        edges: [['调度与握手', '↔']],
+        facts: [
+          '按组件使用 HTTP、RPC、进程间通信或同步操作。',
+          '请求标识、地址和块映射、握手、完成通知等。',
+          '接收请求、调度批次、建立连接和确认完成时。',
+          '通常比张量小，但等待这些消息也会影响请求时延。'
+        ],
+        sources: [['vLLM 数据并行', 'https://docs.vllm.ai/en/stable/serving/data_parallel_deployment/'],
+          ['Mooncake 多机部署', ascendDocs + 'tutorials/features/pd_disaggregation_mooncake_multi_node.html']]
+      }
+    };
+    const factLabels = ['传输方式', '传什么', '什么时候传', '带宽特征'];
+
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function selectCase(key) {
+      const scene = cases[key];
+      for (const button of buttons) {
+        button.setAttribute('aria-pressed', String(button.dataset.commCase === key));
+      }
+      byId('comm-scene-title').textContent = scene.title;
+      byId('comm-summary').textContent = scene.summary;
+      diagram.dataset.tone = scene.tone;
+      const diagramParts = [];
+      const diagramDescription = [];
+      for (const [index, [title, detail]] of scene.nodes.entries()) {
+        if (index > 0) {
+          const [transfer, direction] = scene.edges[index - 1];
+          const edge = element('div', '', 'comm-edge');
+          const arrow = element('i', direction);
+          arrow.setAttribute('aria-hidden', 'true');
+          edge.append(element('span', transfer), arrow);
+          diagramParts.push(edge);
+          diagramDescription.push(direction + ' ' + transfer + ' ' + direction);
+        }
+        const node = element('div', '', 'comm-node');
+        node.append(element('strong', title), element('span', detail));
+        diagramParts.push(node);
+        diagramDescription.push(title + '，' + detail);
+      }
+      diagram.replaceChildren(...diagramParts);
+      diagram.setAttribute('aria-label', diagramDescription.join(' '));
+      byId('comm-facts').replaceChildren(...scene.facts.map((fact, index) => {
+        const item = document.createElement('div');
+        item.append(element('dt', factLabels[index]), element('dd', fact));
+        return item;
+      }));
+      byId('comm-sources').replaceChildren(...scene.sources.map(([title, url]) => {
+        const link = element('a', title);
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        return link;
+      }));
+    }
+
+    for (const button of buttons) {
+      button.addEventListener('click', () => selectCase(button.dataset.commCase));
+    }
+    selectCase('tp');
+  })();
+</script>
+</body>
+</html>

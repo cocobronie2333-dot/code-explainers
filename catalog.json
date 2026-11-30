@@ -284,6 +284,23 @@
         "vllm": "c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15",
         "vllm-ascend": "7f837ca080754c3a4e1c4ddc2d6d8a4d1e03f301"
       }
+    },
+    {
+      "slug": "ascend-a3-a5-topologies",
+      "category": "code",
+      "title": "昇腾 A3 与 A5｜硬件互联与推理通信",
+      "summary": "交互查看 Atlas A3/A5 的机柜、节点与互联拓扑，演示超平面和参数面数据流，并按场景查看 vLLM-Ascend 推理时传输的张量、KV Cache 和权重。",
+      "tags": [
+        "Ascend",
+        "Atlas-A3",
+        "Atlas-A5",
+        "Scale-Up",
+        "Scale-Out",
+        "vLLM-Ascend",
+        "KV-Cache"
+      ],
+      "updated": "2026-11-30",
+      "source_revisions": {}
     }
   ],
   "references": [
