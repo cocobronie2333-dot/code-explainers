@@ -47,13 +47,16 @@ h2{font-size:clamp(22px,3.1vw,30px);line-height:1.26;overflow-wrap:anywhere}
 .layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(248px,300px);align-items:start;gap:16px}
 .diagrams{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.chart{min-width:0}
 .scroll{overflow:auto;border:1px solid var(--line);background:var(--surface);border-radius:12px}
-.board{min-width:620px;position:relative;isolation:isolate;padding-bottom:10px}
+.board{min-width:max(620px,calc(var(--lanes) * 128px));position:relative;isolation:isolate;padding-bottom:10px}
 .lives{position:absolute;inset:60px 0 9px;display:grid;grid-template-columns:repeat(var(--lanes),1fr);z-index:-1;pointer-events:none}
 .lives i{justify-self:center;height:100%;border-left:1px dashed #9eb2c6}
 .lane-head,.step-list li{display:grid;grid-template-columns:repeat(var(--lanes),minmax(0,1fr))}
 .lane-head{background:#f7faff;border-bottom:1px solid var(--line);min-height:60px}
 .lane-head span{align-self:center;text-align:center;font-size:13px;font-weight:720;padding:8px 5px;overflow-wrap:anywhere}
-.lane-head span:nth-child(n+3){color:var(--teal)}
+.lane-head span[data-layer=active]{background:var(--teal-soft);color:var(--teal)}
+.lane-head span[data-layer=connector]{background:#f0f7fd;color:var(--blue)}
+.lane-head span[data-layer=active],.lane-head span[data-layer=connector]{margin:4px;border-radius:6px;align-self:stretch;display:grid;align-content:center;justify-items:center}
+.lane-head strong{font:inherit}.lane-head small{display:block;font-size:11px;font-weight:550;color:var(--muted);margin-top:3px}
 .stage{margin:10px 9px 3px;padding:5px 9px;border:1px solid #d9e4ee;border-radius:5px;background:#eff4f9;font-size:13px;font-weight:700}
 .step-list{list-style:none;margin:0;padding:0}
 .step-list li{min-height:51px;padding-block:3px;align-items:center;position:relative}
@@ -144,10 +147,12 @@ const src = {
   pullW:["a",transfer+"kv_p2p/mooncake/pull_worker.py"],
   pushS:["a",transfer+"kv_p2p/mooncake/push_scheduler.py"],
   pushW:["a",transfer+"kv_p2p/mooncake/push_worker.py"],
+  moonConn:["a",transfer+"kv_p2p/mooncake/connector.py"],
   d2rh:["a",transfer+"kv_p2p/mooncake_d2rh_connector.py"],
   sfaS:["a",transfer+"kv_p2p/sfa_pd_rd2h/scheduler.py"],
   sfaW:["a",transfer+"kv_p2p/sfa_pd_rd2h/worker.py"],
   sfaRead:["a",transfer+"kv_p2p/sfa_pd_rd2h/read_thread.py"],
+  sfaConn:["a",transfer+"kv_p2p/sfa_pd_rd2h/connector.py"],
   poolS:["a",transfer+"kv_pool/ascend_store/pool_scheduler.py"],
   poolW:["a",transfer+"kv_pool/ascend_store/pool_worker.py"],
   poolConn:["a",transfer+"kv_pool/ascend_store/ascend_store_connector.py"],
@@ -162,14 +167,43 @@ const call = (f,t,l,d,k,n) => step(f,t,"call",l,d,k,n);
 const data = (f,t,l,d,k,n) => step(f,t,"data",l,d,k,n);
 const wait = (f,t,l,d,k,n) => step(f,t,"wait",l,d,k,n);
 const result = (f,t,l,d,k,n) => step(f,t,"result",l,d,k,n);
-const bind = (d,k="active",n=87) => call(1,2,"pre_forward() → bind metadata",d,k,n);
-const asyncLaunch = d => data(1,2,"post_forward() → start_load_kv()",d,"active",136);
-const exec = (label="执行模型前向",detail="Runner 执行目标模型前向或 graph replay。") => call(1,1,label,detail,"runner",2150);
-const finish = (label="finish_forward()",detail="目标模型前向结束后，Runner 调用包装层并转发给底层 connector。") => call(1,2,label,detail,"runner",2199);
-const poll = (d="包装层收集发送、接收和失败状态，随 ModelRunnerOutput 回到 Scheduler。",k="active",n=146) => result(2,0,"KVConnectorOutput",d,k,n);
-const reportRecv = (d="Scheduler 处理 finished_recving。成功接收的请求在后续调度中离开 WAITING_FOR_REMOTE_KVS。") => result(2,0,"finished_recving → 可重新调度",d,"schedule",3653);
-const parked = (d="有异步外部命中时先分配接收块，把该请求置为 WAITING_FOR_REMOTE_KVS，本轮不为它调度模型 token。") => wait(0,0,"WAITING_FOR_REMOTE_KVS",d,"schedule",1548);
-const zero = () => call(1,1,"零 token 时走 no_forward()", "无模型前向也会按序执行包装层的 pre_forward、finish_forward、post_forward。若 batch 有别的 token，就从正常 step 的 post_forward 提交。","active",168);
+const S = 0, MR = 1, ACTIVE = 2, CONNECTOR = 3, WORKER = 4, PEER = 5;
+const bind = (detail, {internal = false, key = "active", line = 87} = {}) => [
+  call(internal ? ACTIVE : MR, ACTIVE, internal ? "no_forward 内执行 pre_forward()" : "pre_forward(...)",
+    "准备本轮传输。零 token 路径由 ActiveKVConnector 在 no_forward 内调用自己的 pre_forward。","active",75),
+  call(ACTIVE,CONNECTOR,"bind_connector_metadata(...)",detail,key,line)
+];
+const startLoad = (detail,key="active",line=124) =>
+  data(ACTIVE,CONNECTOR,"start_load_kv(...)",detail,key,line);
+const exec = (label="执行模型前向",detail="Runner 执行目标模型前向或 graph replay。") =>
+  call(MR,MR,label,detail,"runner",2150);
+const finish = (detail="ActiveKVConnector 将前向结束通知转给具体 connector。", {internal=false,key="active",line=129}={}) => [
+  call(internal ? ACTIVE : MR,ACTIVE,internal ? "no_forward 内执行 finish_forward()" : "finish_forward()",
+    "正常 step 中，目标前向返回后由 ModelRunner 发起。零 token 路径在 no_forward 内调用。",internal?"active":"runner",internal?175:2199),
+  call(ACTIVE,CONNECTOR,"转发 finish_forward()",detail,key,line)
+];
+const post = (internal=false) => call(internal ? ACTIVE : MR,ACTIVE,internal ? "no_forward 内执行 post_forward()" : "post_forward(...)",
+  "收尾阶段处理仍待启动的传输并收集结果。正常生成由 sample_tokens() 调用，池化模型由 pool() 调用。","active",136);
+const waitSave = (detail,key="active",line=146) =>
+  wait(ACTIVE,CONNECTOR,"wait_for_save()",detail,key,line);
+const runnerOutput = () => result(MR,S,"ModelRunnerOutput → Scheduler","KVConnectorOutput 随 ModelRunnerOutput 经 Executor 返回，Scheduler 调用其 SCHEDULER 角色 connector 处理结果。","schedule",3653);
+const collect = (detail="ActiveKVConnector 向具体 connector 轮询完成和失败状态。",key="active",line=148) => [
+  call(ACTIVE,CONNECTOR,"get_transfer_results(...)",detail,key,line),
+  result(CONNECTOR,ACTIVE,"返回传输状态","可包含 finished_sending、finished_recving 和失败状态。尚未完成的传输可在后续 step 回报。","active",148),
+  result(ACTIVE,MR,"返回 KVConnectorOutput","包装层整理传输状态、无效块、统计等字段。默认在 post_forward 返回前清理 connector metadata。","active",150)
+];
+const reportRecv = (detail="Scheduler 处理 finished_recving。成功接收的请求在后续调度中离开 WAITING_FOR_REMOTE_KVS。",key="active",line=148) => [
+  ...collect(detail,key,line),runnerOutput(),
+  result(S,S,"finished_recving → 可重新调度",detail,"schedule",3653)
+];
+const parked = (d="有异步外部命中时先分配接收块，把该请求置为 WAITING_FOR_REMOTE_KVS，本轮不为它调度模型 token。") => wait(S,S,"WAITING_FOR_REMOTE_KVS",d,"schedule",1548);
+const startReceive = (detail,key="active",line=124,bindDetail="绑定当前 step 的接收计划。") => [
+  call(MR,ACTIVE,"no_forward(scheduler_output)","此图以零 token step 为例。如果同一批次有其它请求要执行模型，MR 走正常前向入口。","runner",1880),
+  ...bind(bindDetail,{internal:true}),
+  ...finish("零 token step 同样会转发前向结束通知。",{internal:true}),
+  post(true),
+  startLoad(detail,key,line)
+];
 const nextDecode = (d="D 在后续 step 执行模型前向，进入生成流程。") => exec("后续 step 开始 Decode",d);
 const ov = {
   title:"通用生命周期", desc:"从 EngineCore 到 Worker：初始化、每轮前向、收尾，以及独立的零 token 和捕获路径。",
@@ -185,70 +219,72 @@ const ov = {
       call(2,2,"_build_load_kwargs()","暂存 scheduler output、请求索引、请求 ID、token 数和可选 attention metadata。无 input_batch 时返回空字典。","active",99),
       data(2,3,"同步标志为真：_start_load_kv()","has_sync_kv_loads 为真时在前向前调用；未启动时保留参数，供 post_forward 使用。","active",94),
       call(1,3,"前向 / 按需执行层内 hook","逐层 connector 可以等待当前层 KV 就绪，或在本层 KV 写入后提交保存。","hooks",691),
-      call(1,2,"finish_forward()","目标模型前向返回后立即调用；底层实现可在此处理 target-only 收尾。","runner",2199)),
+      ...finish()),
     section("收尾 / sample_tokens() 或 pool()",
       call(1,2,"post_forward(finished_req_ids, …)","生成在 sample_tokens() 中调用，PP 非末级也有自己的调用点。池化模型的入口是 pool()。","runner",2361),
       data(2,3,"有待提交参数：_start_load_kv()","仅当此前还有暂存参数时，补调底层 start_load_kv()。","active",136),
-      wait(2,3,"默认 wait_for_save() → 收集结果 → clear","默认在 post_forward 中等待保存、读取传输结果/错误/统计，然后清理 metadata。","active",145),
-      wait(1,2,"有 speculator 时：draft 后 finalize_step()","生成路径先使用 defer_finalize=True 收集输出，之后将 wait_for_save() 和 clear_connector_metadata() 放到 draft 阶段之后。","runner",2446),
-      result(1,0,"ModelRunnerOutput.kv_connector_output","Scheduler 收集 Worker 结果，并更新 scheduler 侧的 connector。","schedule",3653)),
+      waitSave("默认在 post_forward 内等待保存。有 speculator 时由 finalize_step 发起等待。"),
+      ...collect(),
+      wait(MR,ACTIVE,"有 speculator 时：draft 后 finalize_step()","生成路径先使用 defer_finalize=True 收集输出，之后将 wait_for_save() 和 clear_connector_metadata() 放到 draft 阶段之后。","runner",2446),
+      wait(ACTIVE,CONNECTOR,"延迟分支：wait_for_save() → clear metadata","defer_finalize=True 时，MR 完成 draft 后通过 finalize_step 等待保存，并清理本轮 metadata。","active",162),
+      runnerOutput()),
     section("其他入口",
       call(1,2,"no_forward(scheduler_output)","execute_model() 的零 token 分支调用它。包装层仍执行 pre_forward → finish_forward → post_forward，返回 KV connector 结果。","runner",1880),
       call(1,2,"dummy run 前后 set_disabled(True / False)","暂停时清空全局 KV connector agent，使层内 hook 无法调用它。dummy 执行后恢复。","runner",969),
       call(1,2,"capture_model() 后 reset_capture_state()","图捕获后调用底层 connector 清理捕获状态。","runner",1223)))]
 };
 
-const pLanes = ["P Scheduler","P Runner / Active","P Connector / 线程","Proxy / D"];
-const dLanes = ["D Scheduler","D Runner / Active","D Connector / 线程","Proxy / P"];
+const pdLanes = (side, connector) => [side+" Scheduler",side+" ModelRunner","ActiveKVConnector",connector,side+" Worker / I/O","Proxy / "+(side==="P"?"D":"P")];
 function pullVariant(cfg) {
   return {
     title:cfg.title, desc:cfg.desc,
     handoff:"P 先算 → Proxy 转交 remote_block_ids、remote_request_id 等 → D 发起 READ",
     note:cfg.note,
-    p:chart("P · 产出 KV 并保留源块",pLanes,
+    p:chart("P · 产出 KV 并保留源块",pdLanes("P",cfg.connector),
       section("接收预填充请求",
-        call(3,0,"Proxy → P：do_remote_decode=True","Proxy 先向 P 发起一次短生成请求，要求在结束时提供远端解码所需的 KV 元数据。","guide",40),
-        call(0,1,"调度 Prefill / 派发模型执行","P 调度 prompt token 并分配本地 KV blocks。","engine",737),
-        exec("Prefill 写入 P HBM","本轮模型前向写入 P 的 KV cache；D 的批量读取发生在后续交接之后。")),
+        call(PEER,S,"Proxy → P：do_remote_decode=True","Proxy 先向 P 发起一次短生成请求，要求在结束时提供远端解码所需的 KV 元数据。","guide",40),
+        call(S,MR,"调度 Prefill / 派发模型执行","P 调度 prompt token 并分配本地 KV blocks。","engine",737),
+        ...bind("P 绑定本轮 metadata。"),
+        exec("Prefill 写入 P HBM","本轮模型前向写入 P 的 KV cache；D 的批量读取发生在后续交接之后。"),
+        ...finish(),post()),
       section("结束 Prefill / 交接",
-        result(1,0,"P 返回模型结果","EngineCore 将输出交给 Scheduler 处理完成状态。","engine",752),
-        result(0,3,"request_finished() → KV transfer params","发布 do_remote_prefill=True、remote_block_ids、端点和远端 req ID；需要传输的源块延期释放。",cfg.s,cfg.end),
-        wait(2,3,"保留源块，等待 D 的完成通知",cfg.hold,cfg.s,cfg.end),
-        result(3,0,"接收完成 → 回收 P blocks","D 读完通知 P；P 的完成记账使被延期的源块可释放。",cfg.s,cfg.end))),
-    d:chart("D · 异步读取后开始解码",dLanes,
+        ...collect("P 查询本轮传输状态。发布供 D 拉取的块由后续 Scheduler 请求结束逻辑处理。"),runnerOutput(),
+        result(S,PEER,"request_finished() → KV transfer params","发布 do_remote_prefill=True、remote_block_ids、端点和远端 req ID；需要传输的源块延期释放。",cfg.s,cfg.end),
+        wait(WORKER,PEER,"保留源块，等待 D 的完成通知",cfg.hold,cfg.s,cfg.end),
+        result(PEER,S,"接收完成 → 回收 P blocks","D 读完通知 P；P 的完成记账使被延期的源块可释放。",cfg.s,cfg.end))),
+    d:chart("D · 异步读取后开始解码",pdLanes("D",cfg.connector),
       section("收到 P 元数据，分配目标",
-        call(3,0,"Proxy → D：do_remote_prefill=True","Proxy 附带 P 返回的地址和块表。D 先查本地前缀，再计算需要远端补齐的 token。","schedule",1132),
-        call(0,0,"匹配远端前缀 → 分配 / build metadata","target block IDs 由 D 的 KVCacheManager 分配，connector 将源、目标及请求标识写入本轮计划。",cfg.s,cfg.alloc),
+        call(PEER,S,"Proxy → D：do_remote_prefill=True","Proxy 附带 P 返回的地址和块表。D 先查本地前缀，再计算需要远端补齐的 token。","schedule",1132),
+        call(S,S,"匹配远端前缀 → 分配 / build metadata","target block IDs 由 D 的 KVCacheManager 分配，connector 将源、目标及请求标识写入本轮计划。",cfg.s,cfg.alloc),
         parked(),
-        call(0,1,"下发接收计划","SchedulerOutput.kv_connector_metadata 将 D 端接收计划带给 worker。","schedule",1798),
-        zero(),
-        bind("绑定 D 的本轮接收 metadata。")),
+        call(S,MR,"下发接收计划","SchedulerOutput.kv_connector_metadata 将 D 端接收计划带给 worker。","schedule",1798),
+        ...startReceive("没有同步 load 时，ActiveKVConnector 在 post_forward 提交。混合 batch 也可能在预前向阶段启动。",cfg.api,cfg.apiLoad)),
       section("读取 P HBM / 完成通知",
-        asyncLaunch("没有其它同步 load 要求时，包装层在 post_forward 提交；有同步 load 的混合 batch 会在 pre_forward 启动底层方法。"),
-        data(3,2,"READ · P HBM → D HBM",cfg.read,cfg.w,cfg.load),
-        result(2,3,"DONE / 允许 P 回收源块","完成通知与本地 decode 准入分开记录，源块回收走 P 侧协议。",cfg.w,cfg.load),
-        reportRecv(),
+        call(CONNECTOR,WORKER,"提交 Pull 接收任务","Worker 使用本轮接收计划。",cfg.w,cfg.load),
+        data(PEER,WORKER,"READ · P HBM → D HBM",cfg.read,cfg.w,cfg.load),
+        result(WORKER,PEER,"DONE / 允许 P 回收源块","完成通知与本地 decode 准入分开记录，源块回收走 P 侧协议。",cfg.w,cfg.load),
+        ...reportRecv(),
         nextDecode()))
   };
 }
 const pd = {
   "pull-v2":pullVariant({
     title:"Mooncake V2 · Pull",desc:"MooncakePullConnector，或 MooncakeConnectorV2 默认模式。D 从 P 的设备 KV 块批量读取。",
-    s:"pullS",end:620,alloc:529,w:"pullW",load:1574,
+    connector:"MooncakePullConnector", api:"moonConn", apiLoad:216, s:"pullS",end:620,alloc:529,w:"pullW",load:1574,
     hold:"P scheduler 为源块保留 lease；D 的完成通知和 lease 管理支持释放或异常兜底。",
     read:"D 的接收线程按远端 engine 聚合任务，并使用源、目标 KV 块和远端地址执行 READ。",
     note:"Pull V2 的 Scheduler 和 Worker 实现拆分在 mooncake/pull_scheduler.py 与 pull_worker.py。这里展示正常、仍需远端补齐的请求。"
   }),
   "pull-v1":pullVariant({
     title:"Mooncake V1 · Pull",desc:"MooncakeConnectorV1（历史 MooncakeConnector 实现）。P 端先发布块，D 再批量拉取。",
-    s:"v1",end:2045,alloc:1987,w:"v1",load:4050,
+    connector:"MooncakeConnector", api:"v1", apiLoad:1711, s:"v1",end:2045,alloc:1987,w:"v1",load:4050,
     hold:"P 为仍需发送的请求维护延期回收状态，等 D 的接收完成或相关超时清理。",
     read:"V1 在 mooncake_connector.py 内组织接收与完成通知。D 发起传输，方向为 P HBM → D HBM。",
     note:"与 V2 Pull 共享 P 先行的主顺序，类实现、侧信道和释放记账位于不同源码入口。"
   }),
   "hybrid":pullVariant({
     title:"Mooncake Hybrid · Pull",desc:"MooncakeHybridConnector 保留 Pull 顺序，源和目标按 KV cache group 映射。",
-    s:"hybrid",end:1619,alloc:1568,w:"hybrid",load:2017,
+    connector:"MooncakeHybridConnector", api:"hybrid", apiLoad:1321, s:"hybrid",end:1619,alloc:1568,w:"hybrid",load:2017,
     hold:"P 通过 request_finished_all_groups() 提取并保留需要转交的多组 blocks。",
     read:"D worker 消费按组组织的本地/远端块和 layout，执行各组的拉取。",
     note:"多组块和组内布局影响 READ 的描述符。外部 token、请求准入与完成回收仍使用 Pull 生命周期。"
@@ -256,38 +292,46 @@ const pd = {
 };
 function pushVariant(legacy) {
   const s = legacy ? "legacy" : "pushS", w = legacy ? "legacy" : "pushW";
+  const connector = legacy ? "MooncakeLayerwiseConnector" : "MooncakePushConnector";
   const alloc = legacy ? 1005 : 80, meta = legacy ? 1077 : 133, done = legacy ? 1191 : 199;
   return {
     title:legacy ? "Mooncake 旧版 · Layerwise Push" : "Mooncake V2 · Layerwise Push",
     desc:legacy ? "MooncakeLayerwiseConnector。D 先分配目标，P 按层推送；常规 wait_for_save() 为空操作。" : "显式 MooncakePushConnector，或 MooncakeConnectorV2 配置 use_layerwise=true。D 先分配目标，P 按层 WRITE。",
     handoff:"D 先分配 → D Scheduler 经 metaserver 通知 Proxy → Proxy 转发给 P → P 向 D 写入",
     note:legacy ? "旧版用自身的逐层发送线程和 DONE 记账。图标出当下源码的 scheduler 端 HTTP 提交和 bind 阶段准备。" : "V2 Push 的控制面 HTTP 请求由 D Scheduler 后台提交。正常结束直接回收 P 块，提前取消时可能保留已发布的块直至发送完成。",
-    p:chart("P · 按层发布 KV",pLanes,
+    p:chart("P · 按层发布 KV",pdLanes("P",connector),
       section("接到 D 的目标块信息",
-        call(3,0,"Proxy → P：传递 D 的目标 blocks","P 收到 do_remote_decode=True 与 D 的目标块、元数据端点等。",s,alloc),
-        call(0,1,"update_state_after_alloc() → build metadata","记录 P 源块和当轮传输计划。"+(legacy?"绑定时准备每层映射。":"V2 在有待发送任务时保证 pre_forward 启动准备。"),s,meta),
-        bind(legacy?"绑定时 prepare_layerwise_step() 初始化本轮传输映射，P 不依赖延迟的 start_load_kv() 准备逐层发送。":"绑定 chunk 计划。调度器设置同步标志，使 P 的 start_load_kv 在 forward 前准备状态。",legacy?"legacy":"pushS",legacy?1790:133),
-        ...(legacy?[]:[call(1,2,"start_load_kv()：准备 chunk / 查询 D layout","在模型前向之前安装本轮任务并启动或复用远端 layout 查询。","pushW",283)])),
+        call(PEER,S,"Proxy → P：传递 D 的目标 blocks","P 收到 do_remote_decode=True 与 D 的目标块、元数据端点等。",s,alloc),
+        call(S,MR,"update_state_after_alloc() → build metadata","记录 P 源块和当轮传输计划。"+(legacy?"绑定时准备每层映射。":"V2 在有待发送任务时保证 pre_forward 启动准备。"),s,meta),
+        ...bind(legacy?"绑定时准备本轮的逐层映射。":"绑定 chunk 计划。调度器设置同步标志，使 P 在 forward 前准备发送状态。"),
+        ...(legacy ? [call(CONNECTOR,WORKER,"prepare_layerwise_step()","初始化本轮逐层传输映射。","legacy",1790)] : [
+          startLoad("P 在前向之前调用具体 connector。","moonConn",216),
+          call(CONNECTOR,WORKER,"安装 chunk / 查询 D layout","在模型前向之前安装本轮任务并启动或复用远端 layout 查询。","pushW",283)])),
       section("Prefill 前向 / 每层 KV 写入后",
         exec("Prefill 写入本层 KV","Attention 写入 P 的本层 cache，随后由 scatter hook 或层末 hook 提供保存事件。"),
-        data(1,2,"save_kv_layer()：登记事件并提交","设备事件保护本层源 KV 的可读性，发送任务按当前 chunk 的可发送范围生成。",w,legacy?1884:882),
-        data(2,3,"WRITE · P HBM → D HBM","逐层传输到 D 已分配的目标块。D 侧以完成信号推进请求。",w,legacy?2129:823),
-        finish(),
-        ...(legacy?[result(2,3,"发送线程推进 DONE","旧版的完成通知在逐层发送路径内处理。包装层照常调用 wait_for_save()，该实现是空操作。","legacy",862)]:[wait(1,2,"wait_for_save()：刷尾并等待 WRITE / DONE","flush 剩余范围并等待本轮查询、WRITEs 和 terminal DONE。存在 speculator 时由 finalize_step 触发。","pushW",912)]),
-        result(0,0,"正常完成后回收 P blocks","常规完成不要求等待 D 解码才释放 P KV。",s,done))),
-    d:chart("D · 先分配，再等待 P 写入",dLanes,
+        call(MR,CONNECTOR,"层内 hook → save_kv_layer(...)","模型 attention hook 直接访问已注册的 WORKER 角色 connector。","hooks",710),
+        data(CONNECTOR,WORKER,"登记设备事件并提交当前层","设备事件保护本层源 KV 的可读性，发送任务按当前 chunk 的可发送范围生成。",w,legacy?1884:882),
+        data(WORKER,PEER,"WRITE · P HBM → D HBM","逐层传输到 D 已分配的目标块。D 侧以完成信号推进请求。",w,legacy?2129:823),
+        ...finish(),post(),
+        ...(!legacy ? [waitSave("V2 把本轮收尾交给 Worker。存在 speculator 时，由 finalize_step 触发。","moonConn",307),
+          wait(CONNECTOR,WORKER,"刷尾 / 等待 WRITE 和 DONE","flush 剩余范围并等待本轮查询、WRITEs 和 terminal DONE。","pushW",912)] : [
+          waitSave("旧版 connector 的 wait_for_save() 为空操作，DONE 由发送线程推进。","legacy",862),
+          result(WORKER,PEER,"发送线程推进 DONE","旧版的完成通知在逐层发送路径内处理。","legacy",2129)]),
+        ...collect(),runnerOutput(),
+        result(S,S,"正常完成后回收 P blocks","常规完成不要求等待 D 解码才释放 P KV。",s,done))),
+    d:chart("D · 先分配，再等待 P 写入",pdLanes("D",connector),
       section("收到原始请求 / 分配目标",
-        call(3,0,"Proxy → D：do_remote_prefill=True","D 先取得请求并读取 metaserver 信息。",s,alloc),
-        call(0,0,"分配 D blocks → update_state_after_alloc()","D 选定目标 blocks，并为远端 prefill 建立接收计划。",s,alloc),
-        call(0,3,"Scheduler 后台 POST metaserver","D scheduler 提交目标 blocks。Proxy 据此向 P 发起预填充。",s,legacy?1052:131),
+        call(PEER,S,"Proxy → D：do_remote_prefill=True","D 先取得请求并读取 metaserver 信息。",s,alloc),
+        call(S,S,"分配 D blocks → update_state_after_alloc()","D 选定目标 blocks，并为远端 prefill 建立接收计划。",s,alloc),
+        call(S,PEER,"Scheduler 后台 POST metaserver","D scheduler 提交目标 blocks。Proxy 据此向 P 发起预填充。",s,legacy?1052:131),
         parked(),
-        call(0,1,"build_connector_meta() → 派发计划","worker 获得本轮接收和本地请求标识。",s,meta),
-        zero(),
-        asyncLaunch("worker 安装 D 端接收记账；本轮零 token 时由 no_forward 间接进入 post_forward。")),
+        call(S,MR,"build_connector_meta() → 派发计划","worker 获得本轮接收和本地请求标识。",s,meta),
+        ...startReceive("D 端从 post_forward 进入具体 connector。",legacy?"legacy":"moonConn",legacy?830:216),
+        call(CONNECTOR,WORKER,"安装 D 端接收记账","worker 安装本轮接收计划，并据此处理完成通知。",w,legacy?1778:283)),
       section("远端 WRITE / Decode 准入",
-        data(3,2,"P WRITE 到 D 已分配的块","D 的角色是接收 P 写入，不需要自己对 P 发起 bulk READ。",w,legacy?2129:111),
-        wait(2,2,"按完成条件汇总 DONE",legacy?"D 的接收线程按请求与发送组处理完成信号。":"D 汇总全部应答 P ranks（含无 WRITE 的 rank），允许完成通知先于 worker 侧本轮 metadata 到达。",w,legacy?639:111),
-        reportRecv(),
+        data(PEER,WORKER,"P WRITE 到 D 已分配的块","D 的角色是接收 P 写入，不需要自己对 P 发起 bulk READ。",w,legacy?2129:111),
+        wait(WORKER,WORKER,"按完成条件汇总 DONE",legacy?"D 的接收线程按请求与发送组处理完成信号。":"D 汇总全部应答 P ranks（含无 WRITE 的 rank），允许完成通知先于 worker 侧本轮 metadata 到达。",w,legacy?639:111),
+        ...reportRecv(),
         nextDecode()))
   };
 }
@@ -297,109 +341,127 @@ pd.d2rh = {
   title:"Mooncake D2RH · 两段 Pull",desc:"MooncakeD2RHConnectorV1。P HBM → D DRAM → D HBM，有两个不同的完成边界。",
   handoff:"P 先返回源块 → D 先 staging → P 收到第一跳完成即可释放源块 → D 再做 H2D",
   note:"有效的 D host 命中可省去第一跳，有效的 D HBM 前缀命中可减少第二跳。图展示两跳都需要搬运的路径。",
-  p:chart("P · 只保留至第一跳完成",pLanes,
+  p:chart("P · 只保留至第一跳完成",pdLanes("P","MooncakeD2RHConnectorV1"),
     section("Prefill / 发布远程块",
-      call(3,0,"Proxy 将请求发给 P","请求带 do_remote_decode=True；P 先执行模型。","guide",145),
-      exec("Prefill 写入 P HBM"),
-      result(0,3,"request_finished()：发布 P 块并延期释放","P 将源 KV 的块信息交给 Proxy，再由 Proxy 传给 D。","d2rh",1991)),
+      call(PEER,S,"Proxy 将请求发给 P","请求带 do_remote_decode=True；P 先执行模型。","guide",145),
+      call(S,MR,"派发 Prefill","P Scheduler 派发本轮计划。","engine",737),
+      ...bind("P 绑定传输计划。"),exec("Prefill 写入 P HBM"),...finish(),post(),...collect(),runnerOutput(),
+      result(S,PEER,"request_finished()：发布 P 块并延期释放","P 将源 KV 的块信息交给 Proxy，再由 Proxy 传给 D。","d2rh",1991)),
     section("等待 D 的 staging 完成",
-      data(2,3,"P HBM → D DRAM","D 侧 staging 线程发起读取。","d2rh",1011),
-      result(3,0,"第一跳 DONE → 回收 P 源块","P 的块只保护到 D 的 host staging 完成，不必继续保护 D 的 host-to-device 读取。","d2rh",1279))),
-  d:chart("D · 第一次进 DRAM，第二次进 HBM",dLanes,
+      data(WORKER,PEER,"P HBM → D DRAM","D 侧 staging 线程发起读取。","d2rh",1011),
+      result(PEER,S,"第一跳 DONE → 回收 P 源块","P 的块只保护到 D 的 host staging 完成，不必继续保护 D 的 host-to-device 读取。","d2rh",1279))),
+  d:chart("D · 第一次进 DRAM，第二次进 HBM",pdLanes("D","MooncakeD2RHConnectorV1"),
     section("前缀查询 / HBM 分配前",
-      call(3,0,"Proxy → D：携带 P 源块","D 本地 prefix 命中数会带入 START_PULL。","d2rh",2162),
-      call(0,2,"get_num_new_matched_tokens() → START_PULL","D Scheduler 向各 D staging worker 发出 START_PULL；未 READY 时返回 (None, False)，下轮重试。","d2rh",2162),
-      data(3,2,"第一跳 READ · P HBM → D DRAM","D staging worker 把还需远端读取的段放到本地 host staging；可跳过有效 host 命中。","d2rh",1011),
-      result(2,3,"第一跳完成 → 通知 P","释放 P 侧的数据生命周期与 D 后续 H2D 解耦。","d2rh",1279),
-      result(2,0,"staging READY 后，Scheduler 可分配 HBM","查询返回外部命中数，命中数大于 0 时走异步 load。","d2rh",2204)),
+      call(PEER,S,"Proxy → D：携带 P 源块","D 本地 prefix 命中数会带入 START_PULL。","d2rh",2162),
+      call(S,WORKER,"get_num_new_matched_tokens() → START_PULL","D Scheduler 向各 D staging worker 发出 START_PULL；未 READY 时返回 (None, False)，下轮重试。","d2rh",2162),
+      data(PEER,WORKER,"第一跳 READ · P HBM → D DRAM","D staging worker 把还需远端读取的段放到本地 host staging；可跳过有效 host 命中。","d2rh",1011),
+      result(WORKER,PEER,"第一跳完成 → 通知 P","释放 P 侧的数据生命周期与 D 后续 H2D 解耦。","d2rh",1279),
+      result(WORKER,S,"staging READY 后，Scheduler 可分配 HBM","查询返回外部命中数，命中数大于 0 时走异步 load。","d2rh",2204)),
     section("目标 HBM 分配后 / H2D",
       parked("分配实际 HBM 目的 blocks 后，请求进入 WAITING_FOR_REMOTE_KVS，等第二跳结果。"),
-      call(0,1,"派发 H2D metadata","D 端本轮 metadata 带来本地目标 blocks；host staging 已完成。","d2rh",2219),
-      asyncLaunch("经过 ActiveKVConnector 提交本轮异步加载。底层根据已登记的 staging block map 找到 D 的 host 源。"),
-      data(2,2,"第二跳 · D DRAM → D HBM","按 block map 取 staging 源地址并写入 D 的 device blocks。host blocks 要保留到相关读取完成。","d2rh",1355),
-      reportRecv(),nextDecode()))
+      call(S,MR,"派发 H2D metadata","D 端本轮 metadata 带来本地目标 blocks；host staging 已完成。","d2rh",2219),
+      ...startReceive("ActiveKVConnector 提交本轮异步加载。"),
+      call(CONNECTOR,WORKER,"下发第二跳 H2D","Worker 根据已登记的 staging block map 找到 host 源。","d2rh",1355),
+      data(WORKER,WORKER,"第二跳 · D DRAM → D HBM","按 block map 取 staging 源地址并写入 D 的 device blocks。host blocks 要保留到相关读取完成。","d2rh",1355),
+      ...reportRecv(),nextDecode()))
 };
 pd.sfa = {
   title:"SFA Remote D2H · 分层读取",desc:"SfaRemoteD2HConnector。D 先准备目的块，按 P 的层就绪通知发起 MemFabric READ，主 MLA 与 indexer 有不同目的地。",
   handoff:"D 先分配 → P 逐层通知 READ_READY_BATCH → D READ → D 回复 READ_DONE",
   note:"此图展示常规 MemFabric SFA 路径。Copy SFA 热区尾块和 DSpark resident draft context 的额外映射属于同一协议的扩展。",
-  p:chart("P · 发布每层源块可读事件",pLanes,
+  p:chart("P · 发布每层源块可读事件",pdLanes("P","SfaRemoteD2HConnector"),
     section("收到 D 目标信息",
-      call(3,0,"Proxy → P：携带 D 的接收信息","D 已准备目标块和接收侧状态，P 记录源块与需发送范围。","sfaS",113),
-      call(0,1,"build_connector_meta() → Prefill","生成 P 的本轮分层发送 metadata。","sfaS",155),
-      bind("P 绑定本轮元数据以供逐层 hook 使用。","sfaW",242)),
+      call(PEER,S,"Proxy → P：携带 D 的接收信息","D 已准备目标块和接收侧状态，P 记录源块与需发送范围。","sfaS",113),
+      call(S,MR,"build_connector_meta() → Prefill","生成 P 的本轮分层发送 metadata。","sfaS",155),
+      ...bind("P 绑定本轮元数据以供逐层 hook 使用。",{key:"sfaConn",line:162})),
     section("每层 KV 写入后 / 通知 D 读取",
       exec("本层 KV scatter 到 P HBM"),
-      data(1,2,"on_kv_cache_written() / save_kv_layer()","scatter 后的 hook 登记事件并派发。没有早期通知的层由层末 hook 补交。","sfaW",1045),
-      data(2,3,"READ_READY_BATCH：P 告知 D 源可读","这是控制通知。D 后续用 MemFabric 读取 P HBM。","sfaRead",263),
-      wait(3,2,"READ_DONE：确认 D 已读完该层","D 返回 READ_DONE，P 的源 slot 复用受该层 READ 完成保护。","sfaRead",1108),
-      result(0,0,"request_finished() 清理发送跟踪","P 的 scheduler 清理提前结束时遗留的跟踪项；常规路径在最后 chunk 已处理。","sfaS",226))),
-  d:chart("D · 分层读取到不同存储层",dLanes,
+      call(MR,CONNECTOR,"on_kv_cache_written() / save_kv_layer()","scatter 后或层末，模型层 hook 通知 WORKER 角色 connector。","sfaConn",259),
+      data(CONNECTOR,WORKER,"记录事件并派发该层","没有早期通知的层由层末 hook 补交。","sfaW",1045),
+      data(WORKER,PEER,"READ_READY_BATCH：P 告知 D 源可读","这是控制通知。D 后续用 MemFabric 读取 P HBM。","sfaRead",263),
+      wait(PEER,WORKER,"READ_DONE：确认 D 已读完该层","D 返回 READ_DONE，P 的源 slot 复用受该层 READ 完成保护。","sfaRead",1108),
+      ...finish(),post(),...collect(),runnerOutput(),
+      result(S,S,"request_finished() 清理发送跟踪","P 的 scheduler 清理提前结束时遗留的跟踪项；常规路径在最后 chunk 已处理。","sfaS",226))),
+  d:chart("D · 分层读取到不同存储层",pdLanes("D","SfaRemoteD2HConnector"),
     section("接收准备",
-      call(3,0,"Proxy → D：do_remote_prefill=True","D Scheduler 确定需补齐的外部 token，主 MLA 和 indexer 是不同 KV cache group。","sfaS",331),
-      call(0,3,"分配块并转交 P 的任务","D 保存主 cache/import 与 indexer 目的块；通过 metaserver 协调 P。","sfaS",374),
+      call(PEER,S,"Proxy → D：do_remote_prefill=True","D Scheduler 确定需补齐的外部 token，主 MLA 和 indexer 是不同 KV cache group。","sfaS",331),
+      call(S,PEER,"分配块并转交 P 的任务","D 保存主 cache/import 与 indexer 目的块；通过 metaserver 协调 P。","sfaS",374),
       parked(),
-      call(0,1,"派发本地接收表","本轮 connector metadata 带来请求 ID 和 D 本地块组。","sfaS",482),
-      asyncLaunch("D Worker 安装按请求的接收元数据和块表，供读取线程使用。")),
+      call(S,MR,"派发本地接收表","本轮 connector metadata 带来请求 ID 和 D 本地块组。","sfaS",482),
+      ...startReceive("ActiveKVConnector 启动 D 端接收准备。","sfaConn",218),
+      call(CONNECTOR,WORKER,"安装接收元数据 / 块表","按请求登记元数据和目的块表，供读取线程使用。","sfaW",242)),
     section("分层 READ / 完成后解码",
-      call(3,2,"收到 READ_READY_BATCH","read thread 等待目的块可用，解析 P 的分层描述符。","sfaRead",263),
-      data(3,2,"主 MLA → D host pool，indexer → D HBM","D 通过 MemFabric READ 从 P HBM 搬运不同类型的 cache。","sfaRead",1032),
-      result(2,3,"READ_DONE / READ_FAILED","D 给 P 回应本层 read 的结果，帮助 P 管理源页复用。","sfaRead",314),
-      reportRecv("D 汇总传输结果，只有接收完成并符合准入条件才让后续 step 调度 Decode。"),
+      call(PEER,WORKER,"收到 READ_READY_BATCH","read thread 等待目的块可用，解析 P 的分层描述符。","sfaRead",263),
+      data(PEER,WORKER,"主 MLA → D host pool，indexer → D HBM","D 通过 MemFabric READ 从 P HBM 搬运不同类型的 cache。","sfaRead",1032),
+      result(WORKER,PEER,"READ_DONE / READ_FAILED","D 给 P 回应本层 read 的结果，帮助 P 管理源页复用。","sfaRead",314),
+      ...reportRecv("D 汇总传输结果，只有接收完成并符合准入条件才让后续 step 调度 Decode。"),
       nextDecode()))
 };
 
 
-const poolLanes = ["Scheduler","Runner / Active","AscendStore Worker","Store / I/O 线程"];
-const hit = (layerwise=false) => call(0,3,"本地 prefix 后查询池化命中",
-  layerwise ? "LayerwiseKVPoolScheduler 查询前缀可读性，再换算可复用 token。以同一请求为例，只给本地未满足的前缀范围准备 GET。" :
-  "先读本地 prefix，再按 block hash 查询外部 Store 命中。示例中本地已覆盖一段、池内还命中一段，LoadSpec 记录两个长度；另有后缀要计算。",
+const poolLanes = ["Scheduler","ModelRunner","ActiveKVConnector","AscendStoreConnector","AscendStore Worker","Store / I/O 线程"];
+const hit = (layerwise=false) => call(S,PEER,"本地 prefix 后查询池化命中",
+  layerwise ? "LayerwiseKVPoolScheduler 查询前缀可读性，并换算可复用 token。" :
+  "AscendStoreConnector 的 SCHEDULER 角色按 block hash 查询 Store。LoadSpec 记录本地命中和池化命中的长度；示例还需要计算未命中的后缀。",
   layerwise?"layersS":"poolS",layerwise?118:253);
-const allocPool = (async) => call(0,0,"分配目标 blocks → can_load=True",
-  "update_state_after_alloc() 在块分配成功后确认 LoadSpec，build_connector_meta() 带出 blocks 与命中信息。"+(async?"load_async=True 会登记异步接收请求。":"这个请求可与其未命中后缀一起进入模型 step。"),
+const allocPool = (async) => call(S,S,"分配 blocks → can_load=True",
+  "SCHEDULER 角色的 connector 在 update_state_after_alloc() 中确认 LoadSpec，build_connector_meta() 带出 blocks 与命中信息。"+(async?"load_async=True 会登记异步接收。":"这个请求可与其未命中后缀一起进入模型 step。"),
   "poolS",376);
-const dispatch = (d="Worker 收到 scheduler metadata，包含请求的 load/save 计划和目标 blocks。") => call(0,1,"派发 SchedulerOutput",d,"poolS",650);
+const dispatch = (d="本轮 metadata 包含 load/save 计划和目标 blocks，并经 Executor 派给 ModelRunner。") =>
+  call(S,MR,"派发 SchedulerOutput",d,"poolS",650);
 const bulkSave = () => [
-  wait(1,2,"post_forward() → wait_for_save()","在可写角色且有可保存数据时，bulk worker 录制设备事件，把本轮保存请求组批。speculator 路径在 finalize_step 触发本步。","poolW",1711),
-  data(2,3,"发送线程等待事件 → 批量 PUT","设备事件确保源 KV 已写好。发送线程按保存边界生成 key、地址和长度，提交给存储后端。","poolIO",771),
-  wait(2,3,"request_queue.join()：保护源块","Runner 等当前队列退出 PUT 再继续，避免下一 chunk 提前复用源页。load_async 只改变 GET 路径。","poolW",1711),
-  poll("输出传输完成与失败状态，随后默认清理本轮 metadata。","poolConn",555)
+  post(),
+  waitSave("AscendStoreConnector 将 bulk 保存交给 Worker。speculator 路径在 draft 后通过 finalize_step 调用。","poolConn",522),
+  call(CONNECTOR,WORKER,"委托 Worker 等待保存","可写角色有待保存数据时，bulk worker 记录设备事件并将保存任务组批。","poolW",1711),
+  data(WORKER,PEER,"发送线程等待事件 → 批量 PUT","设备事件保护源 KV 可见性。线程按边界生成 key、地址和长度，再写入 Store。","poolIO",771),
+  wait(WORKER,PEER,"request_queue.join()","Worker 等保存队列中的 PUT 完成才返回，避免下一 chunk 提前复用源页。","poolW",1711),
+  ...collect("AscendStoreConnector 调用 worker 读取完成的发送、接收和失败状态。","poolConn",555),runnerOutput()
 ];
 const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes,
   section("查询、分配 / 命中本轮使用",
-    hit(),allocPool(false),dispatch(),bind("绑定本轮计划，保存加载参数。Scheduler 在本轮有同步 external load 时设置 has_sync_kv_loads。","schedule",1578),
-    data(1,2,"pre_forward() → start_load_kv()","_start_load_kv() 在 target forward 前调用。对于常规 bulk 同步命中，Worker 在当前调用中发 GET。","active",94),
-    data(3,2,"批量 GET → 本地 HBM 目标 blocks","Worker 由 key / address / size 组织批量 GET，直接填充需要加载的 blocks，并记录失败页。","poolW",1662),
-    exec("同一 step 计算未命中后缀","本轮目标前向在同步 GET 路径返回后执行，读取已加载前缀。"),
-    finish()),
+    hit(),allocPool(false),dispatch(),
+    ...bind("AscendStoreConnector 绑定 metadata。Scheduler 在本轮有同步 external load 时设置 has_sync_kv_loads。"),
+    startLoad("has_sync_kv_loads=True 时，ActiveKVConnector 在 pre_forward() 内调用具体 connector。"),
+    call(CONNECTOR,WORKER,"委托 Worker 同步加载","AscendStoreConnector 将绑定的 metadata 交给 bulk worker。","poolConn",430),
+    data(PEER,WORKER,"批量 GET → HBM blocks","Worker 在当前调用中使用 key、地址和长度执行 GET，填充目标块并记录失败页。","poolW",1662),
+    exec("同一 step 计算未命中后缀","同步 GET 路径返回后，MR 才运行前向，消费已加载前缀。"),
+    ...finish()),
   section("前向后 / 按角色写回",...bulkSave()));
 const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes,
   section("Step A / 分配后挂起该请求",
     hit(),allocPool(true),parked(),dispatch(),
-    zero(),bind("即使本轮没有模型前向，Active 仍绑定 metadata。没有同步 load 时先只保存启动参数。"),
-    asyncLaunch("示例中没有其它同步 load，Active 在收尾时启动。若 batch 同时带有同步 load，则 start_load_kv 在 pre_forward 执行，但异步 Worker 仍只入队。"),
-    data(2,3,"接收队列：批量 GET","PoolWorker 将异步请求入队。接收线程独立处理 GET，目的为分配好的 HBM blocks。","poolW",1581),
-    result(3,2,"GET 完成 / 失败进入接收结果","接收线程只在对应读操作结束后登记请求完成，同时维护失败请求或 invalid block IDs。","poolIO",1236),
-    reportRecv("Worker 收尾轮询接收结果，可能由后续 step 取回。Scheduler 收到完成后才推进同一请求的准入。")),
+    ...startReceive("示例中没有其它同步 load，因此 ActiveKVConnector 在 post_forward() 内启动。如果本 batch 还有同步 load，启动可以发生在 pre_forward()，bulk 异步 Worker 仍只入队。","active",124,
+      "即使本轮没有模型前向，ActiveKVConnector 也会将 metadata 绑定到 AscendStoreConnector。"),
+    call(CONNECTOR,WORKER,"委托 Worker 异步加载","AscendStoreConnector 将本轮接收计划交给自己的 Worker。","poolConn",430),
+    data(WORKER,PEER,"接收队列：批量 GET","Worker 将异步 GET 入队，接收线程独立执行并写入分配好的 HBM blocks。","poolW",1581),
+    result(PEER,WORKER,"登记 GET 完成 / 失败","对应的 GET 结束后，接收线程登记完成或失败情况。","poolIO",1236),
+    ...reportRecv("ActiveKVConnector 轮询传输结果；如果本轮 GET 尚未完成，将由后续 step 取回状态。Scheduler 收到 finished_recving 后推进准入。","poolConn",555)),
   section("后续 step / 请求获准执行后",
-    exec("前缀就绪 → 计算未命中后缀","加载完成和模型执行分属不同的调度阶段。示例假设成功，且取得后续执行预算。"),
-    finish(), ...bulkSave()));
+    dispatch("Scheduler 在请求可执行后派发新一轮计划。"),
+    ...bind("绑定当前计算 step 的 metadata。"),
+    exec("前缀就绪 → 计算未命中后缀","加载完成和模型前向分属不同的调度阶段。示例假设获取了后续执行预算。"),
+    ...finish(),...bulkSave()));
 const layerChart = chart("Layerwise · 在模型层边界 GET / PUT",poolLanes,
   section("同一模型 step / 绑定时准备逐层计划",
     hit(true),allocPool(false),dispatch(),
-    bind("Layerwise scheduler 强制 load_async=False。connector 在 bind_connector_metadata() 内调用 prepare_layerwise_step()，整理每层任务，重置或收口上轮状态。","poolConn",418),
-    call(1,2,"start_load_kv()：这一实现直接返回","即使 Active 因同步标志在前向前调用，LayerwiseKVPoolWorker.start_load_kv() 本身也不发 GET。层内 hook 消费绑定时准备的任务。","layersW",618)),
+    ...bind("Layerwise Scheduler 将 load_async 固定为 False。AscendStoreConnector 在绑定时准备逐层状态。",{key:"poolConn",line:418}),
+    call(CONNECTOR,WORKER,"prepare_layerwise_step()","整理每层的任务、收口或重置上轮状态。","layersW",661),
+    startLoad("有同步 load 标志时，ActiveKVConnector 仍调用具体 connector。"),
+    call(CONNECTOR,WORKER,"Worker 的 start_load_kv() 直接返回","逐层 Worker 在这个入口不发 GET，层内 hook 消费绑定阶段准备的任务。","layersW",618)),
   section("模型前向 / 以下顺序按层推进",
-    wait(1,2,"Attention 前：wait_for_layer_load(layer)","层入口适时提交本层和可预取层的 load 任务。仅在本层需要读取时等待它自己的完成事件。","layersW",1746),
-    data(3,2,"按层 GET 并标记本层就绪","后端可采用 block-key 或 GVA 数据面，读取线程写入本层目的缓存并通知就绪。下一层可能提前提交。","layersW",1637),
-    exec("执行当前层 Attention","消费已就绪 KV，并为本层新计算的 token 写入 KV。需要时还可以在层入口分派上一阶段可读的任务。"),
-    data(1,2,"层内保存 hook → 录制写入事件","以常规 save_kv_layer 说明：未提前派发且有数据时，记录 event 后提交本层任务。部分路径在 attention window 提前派发，避免重复保存。","layersW",1822),
-    data(2,3,"发送线程按层 PUT","本层可写的数据由发送线程处理，早期派发取决于 cache 布局及数据面。","layersW",1559)),
+    wait(MR,CONNECTOR,"层内 hook → wait_for_layer_load(layer)","进入 attention 时，模型层 hook 通过全局 transfer group 直接取得已绑定的 connector。","hooks",691),
+    wait(CONNECTOR,WORKER,"提交预读 / 等待本层就绪","Worker 按需提交本层和可预取层的任务，并等待本层需要的 KV 完成。","layersW",1746),
+    data(PEER,WORKER,"按层 GET → 本层可读","读取线程写入本层目的缓存并通知就绪。后端可采用 block-key 或 GVA 数据面。","layersW",1637),
+    exec("执行当前层 Attention","消费已就绪 KV，并为本层新计算的 token 写入 KV。"),
+    call(MR,CONNECTOR,"层内 hook → save_kv_layer(...)","模型层 hook 调用 WORKER 角色的具体 connector。","hooks",710),
+    data(CONNECTOR,WORKER,"录制本层写入事件 / 提交保存","未提前派发且有可保存数据时，记录本层事件并提交任务。部分路径在 attention window 提前派发。","layersW",1822),
+    data(WORKER,PEER,"发送线程按层 PUT","发送线程持有本层的保存任务，并向后端写入。","layersW",1559)),
   section("最后一层 / 收口",
-    wait(2,3,"末层 drain 逐层保存","默认在最后一层等保存。若打开已有的延迟选项，下一次 prepare_layerwise_step() 先 drain 上轮保存，再重置事件与重用页面。","layersW",1848),
-    finish("finish_forward()：处理可选 draft KV load","当前实现对 DFlash draft KV 有专门的收尾读取。普通逐层 KV 的主加载已在目标模型层里完成。"),
-    call(1,2,"post_forward() / wait_for_save()","Layerwise 的常规层保存由层 hook 收口；全局 wait_for_save() 负责该实现可选的 DFlash draft KV 保存。","poolConn",522),
-    poll("收集本轮状态。若有 GET lease，worker 在相关传输排空后移除 lease。","layersW",623)));
+    wait(WORKER,PEER,"末层 drain 逐层保存","默认在最后一层等待保存。开启既有延迟选项时，下次 prepare_layerwise_step() 先 drain 上轮保存，再重置事件和复用页面。","layersW",1848),
+    ...finish("AscendStoreConnector 在这里处理可选的 DFlash draft KV load。",{key:"poolConn",line:456}),
+    post(),
+    waitSave("Layerwise 的常规保存已由层 hook 收口。这个入口负责该实现可选的 DFlash draft KV 保存。","poolConn",522),
+    ...collect("收集完成状态。Layerwise Worker 在相关传输排空后移除 GET lease。","layersW",623),runnerOutput()));
 
 const pool = {
   "sync":{title:"Bulk · 同步",desc:"AscendStoreConnector，use_layerwise=false、load_async=false。命中前缀在本轮模型前向前批量加载。",handoff:"前缀命中 → 分配 blocks → pre_forward 同步 GET → 同一 step 计算后缀",charts:[bulkSync]},
@@ -473,7 +535,20 @@ function drawChart(model, chartIndex, multiple) {
   const lives=node("div","lives");
   lives.setAttribute("aria-hidden","true");
   const head=node("div","lane-head");
-  for(const lane of lanes){head.append(node("span",null,lane));lives.append(node("i"));}
+  for(const [index,lane] of lanes.entries()){
+    const heading=node("span",null,lane);
+    if(index===ACTIVE){heading.dataset.layer="active";heading.append(node("small",null,"MR 包装层"));}
+    if(index===CONNECTOR){
+      heading.dataset.layer="connector";
+      const name=node("strong");
+      const parts=lane.match(/^(.+?)(Connector(?:V1)?)$/);
+      if(parts)name.append(parts[1],node("wbr"),parts[2]);
+      else name.textContent=lane;
+      heading.replaceChildren(name,node("small",null,"WORKER 角色"));
+    }
+    head.append(heading);
+    lives.append(node("i"));
+  }
   board.append(lives,head);
   let number=0;
   for(const group of sections) {
