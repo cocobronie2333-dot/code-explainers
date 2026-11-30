@@ -4,9 +4,11 @@
   const { chunks, referenceChunk, forwardIndex, rows, gaps } = window.qwenPrefillResources;
   const element = id => document.getElementById(id);
   const chunkPicker = element("resource-chunk");
+  const pmuScope = element("resource-pmu-scope");
   const operatorList = element("resource-operators");
   const gapList = element("resource-gaps");
   const labels = { cube: "Cube / AIC 计算", vector: "Vector / AIV 计算", move: "内存搬运", comm: "TP 通信" };
+  const metrics = ["MTE1", "MTE2", "MTE3", "Vector", "Cube", "Scalar", "Fixpipe"];
   const duration = value => value == null ? "—" : value >= 1000 ? `${(value / 1000).toFixed(3)} ms` : `${value.toFixed(2)} μs`;
 
   function add(parent, type, className, text) {
@@ -35,7 +37,7 @@
     const provenance = add(info, "p", "resource-task", sources);
     if (row.names.length) provenance.title = row.names.join(" / ");
     const badge = add(line, "div", "resource-op-label");
-    add(badge, "span", "resource-badge", labels[row.resource]);
+    add(badge, "span", "resource-badge", row.taskType === "MIX_AIC" ? "AIC 混合任务" : labels[row.resource]);
     if (row.historical) add(badge, "small", "", "同名 Type 有 Decode B1–B80");
     const chart = add(line, "div", "resource-op-chart");
     const bars = add(chart, "div", "resource-mini-bars");
@@ -50,7 +52,15 @@
     });
     const reading = add(chart, "p", "resource-reading");
     add(reading, "span", "", `P50 ${duration(row.medianUs)}`);
-    return { row, marks, selected: add(reading, "strong", "") };
+    const pmu = add(line, "div", "resource-pmu");
+    const status = add(pmu, "p", "resource-pmu-status");
+    const counters = add(pmu, "dl", "resource-counters");
+    const values = metrics.map(metric => {
+      const counter = add(counters, "div", "");
+      add(counter, "dt", "", metric);
+      return add(counter, "dd", "");
+    });
+    return { row, marks, selected: add(reading, "strong", ""), status, counters, values };
   });
 
   const gapScale = Math.max(...gaps.slice(1).flatMap(gap => gap.us));
@@ -73,11 +83,29 @@
   function showChunk() {
     const chunk = Number(chunkPicker.value);
     const index = chunk - 1;
-    for (const { row, marks, selected } of operatorViews) {
+    const aggregate = pmuScope.value === "aggregate";
+    for (const { row, marks, selected, status, counters, values } of operatorViews) {
       marks.forEach((mark, i) => mark.classList.toggle("resource-active-chunk", i === index));
       const count = row.counts[index];
       const suffix = count > 1 ? ` · ${count} 笔合计` : "";
       selected.textContent = `C${chunk} ${duration(row.us[index])}${suffix}`;
+      const pmu = aggregate ? row.pmu : row.pmu.byChunk[index];
+      const taskCount = aggregate ? row.counts.reduce((sum, value) => sum + value, 0) : count;
+      const scope = aggregate ? "12 chunk" : `C${chunk}`;
+      counters.hidden = !pmu?.count;
+      if (pmu?.count) {
+        status.textContent = `${scope} · ${pmu.count}/${taskCount} 次有 PMU`;
+        const maximum = Math.max(...Object.values(pmu.values).filter(Number.isFinite));
+        for (const [i, metric] of metrics.entries()) {
+          const value = pmu.values[metric];
+          values[i].textContent = value == null ? "—" : `${value.toFixed(1)}%`;
+          values[i].parentElement.classList.toggle("resource-top-counter", value === maximum && maximum > 0);
+        }
+      } else if (!taskCount) {
+        status.textContent = `${scope} · 未观测到该任务`;
+      } else {
+        status.textContent = row.resource === "comm" ? "无 AICore PMU · HCCL 集合通信" : "无 AICore PMU · UBDMA 搬运";
+      }
     }
     for (const { gap, plot, before, after, selected, parts, scale } of gapViews) {
       const left = gap.beforeUs[index];
@@ -90,13 +118,26 @@
     }
   }
   chunkPicker.addEventListener("change", showChunk);
+  pmuScope.addEventListener("change", showChunk);
   showChunk();
+
+  const header = ["task", "chunk", "source", "task_type", "duration_us", "task_count", "pmu_count", "status",
+    ...metrics.map(metric => `${metric}_pct`)];
+  const pmuRows = rows.flatMap(row => row.counts.map((count, i) => {
+    const pmu = row.pmu.byChunk[i];
+    const status = pmu ? "PMU" : !count ? "NO_TASK_IN_CHUNK" :
+      row.resource === "comm" ? "HCCL_GROUP_NO_AICORE_PMU" : "UBDMA_NO_AICORE_PMU";
+    return [row.label, i + 1, row.source, row.taskType, row.us[i], count, pmu?.count ?? 0, status,
+      ...metrics.map(metric => pmu?.values[metric])];
+  }));
+  const csv = [header, ...pmuRows].map(row => row.map(value =>
+    '"' + String(value ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n");
+  element("resource-pmu-download").href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
 
   const decodePicker = element("resource-decode-batch");
   const decodeRows = element("resource-decode-rows");
   const types = [...new Set(rows.map(row => row.historical).filter(Boolean))];
   const hardware = [["950DT", window.qwenReducedDecodeSweep.dt], ["A3", window.qwenReducedDecodeSweep.a3]];
-  const metrics = ["MTE1", "MTE2", "MTE3", "Vector", "Cube", "Scalar", "Fixpipe"];
   for (const { batch } of hardware[0][1].verified) {
     decodePicker.add(new Option(`B${batch}`, batch, false, batch === 8));
   }
