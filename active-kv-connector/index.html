@@ -56,7 +56,7 @@ h2{font-size:clamp(22px,3.1vw,30px);line-height:1.26;overflow-wrap:anywhere}
 .lane-head span[data-layer=active]{background:var(--teal-soft);color:var(--teal)}
 .lane-head span[data-layer=connector]{background:#f0f7fd;color:var(--blue)}
 .lane-head span[data-layer=active],.lane-head span[data-layer=connector]{margin:4px;border-radius:6px;align-self:stretch;display:grid;align-content:center;justify-items:center}
-.lane-head strong{font:inherit}.lane-head small{display:block;font-size:11px;font-weight:550;color:var(--muted);margin-top:3px}
+.lane-head strong{font:inherit}
 .stage{margin:10px 9px 3px;padding:5px 9px;border:1px solid #d9e4ee;border-radius:5px;background:#eff4f9;font-size:13px;font-weight:700}
 .step-list{list-style:none;margin:0;padding:0}
 .step-list li{min-height:51px;padding-block:3px;align-items:center;position:relative}
@@ -213,7 +213,7 @@ const nextDecode = (d="D 在后续 step 执行模型前向，进入生成流程�
 const ov = {
   title:"通用生命周期", desc:"从 EngineCore 到 Worker：初始化、每轮前向、收尾，以及独立的零 token 和捕获路径。",
   note:"Ascend V2 继承上游 Runner 执行路径。图中的 pool() 是模型的池化输出方法，KV Cache Pool 则是独立的 KV 存取机制。",
-  charts:[chart("ActiveKVConnector 生命周期",["EngineCore / Scheduler","ModelRunner V2","ActiveKVConnector","WORKER Connector"],
+  charts:[chart("ActiveKVConnector 生命周期",["Scheduler","NPUModelRunner","ActiveKVConnector","KVConnectorBase_V1"],
     section("启动 / 注册 KV 张量",
       call(1,2,"initialize_kv_cache() → __init__()", "存在 KV transfer group 时 get_kv_connector() 返回 ActiveKVConnector，否则使用 NO_OP_KV_CONNECTOR。这里链接到 Ascend 的初始化接入。","patch",236),
       call(2,3,"register_kv_caches() / host copy ops","注册各层 KV cache 张量，同时设置 copy_kv_blocks。","active",63)),
@@ -239,7 +239,7 @@ const ov = {
       call(1,2,"capture_model() 后 reset_capture_state()","图捕获后调用底层 connector 清理捕获状态。","runner",1223)))]
 };
 
-const pdLanes = (side, connector, worker, io="传输线程") => [side+" Scheduler",side+" ModelRunner","ActiveKVConnector",connector,worker,io,"Proxy / "+(side==="P"?"D":"P")];
+const pdLanes = (side, connector, worker, io) => ["Scheduler","NPUModelRunner","ActiveKVConnector",connector,worker,io,"Proxy / "+(side==="P"?"D":"P")];
 const pdRegistration = (key,line,detail) => section("启动时一次 / Worker 缓存注册",
   call(ACTIVE,CONNECTOR,"register_kv_caches(kv_caches)","ActiveKVConnector 将本进程的 KV 张量注册给具体 WORKER 角色 connector。","active",63),
   call(CONNECTOR,WORKER,"Worker.register_kv_caches(...)",detail,key,line));
@@ -249,7 +249,7 @@ function pullVariant(cfg) {
     title:cfg.title, desc:cfg.desc,
     handoff:"P 先算 → Proxy 转交 remote_block_ids、remote_request_id 等 → D 发起 READ",
     note:cfg.note,
-    p:chart("P · 产出 KV 并保留源块",pdLanes("P",cfg.connector,cfg.worker),
+    p:chart("P · 产出 KV 并保留源块",pdLanes("P",cfg.connector,cfg.worker,cfg.producerIO),
       pdRegistration(cfg.w,cfg.register,"Worker 注册 P 端设备缓存和传输地址，供 D 后续拉取。"),
       section("接收预填充请求",
         call(PEER,S,"Proxy → P：do_remote_decode=True","Proxy 先向 P 发起一次短生成请求，要求在结束时提供远端解码所需的 KV 元数据。","guide",40),
@@ -268,7 +268,7 @@ function pullVariant(cfg) {
         ]),
         wait(S,PEER,"保留源块，等待 D 的完成通知",cfg.hold,cfg.s,cfg.end),
         result(PEER,S,"接收完成 → 回收 P blocks","D 读完通知 P；P 的完成记账使被延期的源块可释放。",cfg.s,cfg.end))),
-    d:chart("D · 异步读取后开始解码",pdLanes("D",cfg.connector,cfg.worker),
+    d:chart("D · 异步读取后开始解码",pdLanes("D",cfg.connector,cfg.worker,cfg.consumerIO),
       pdRegistration(cfg.w,cfg.register,"Worker 注册 D 端目标缓冲区并建立接收相关线程。"),
       section("收到 P 元数据，分配目标",
         call(PEER,S,"Proxy → D：do_remote_prefill=True","Proxy 附带 P 返回的地址和块表。D 先查本地前缀，再计算需要远端补齐的 token。","schedule",1132),
@@ -296,7 +296,7 @@ function pullVariant(cfg) {
 const pd = {
   "pull-v2":pullVariant({
     title:"Mooncake V2 · Pull",desc:"MooncakePullConnector，或 MooncakeConnectorV2 默认模式。D 从 P 的设备 KV 块批量读取。",
-    connector:"MooncakePullConnector", api:"moonConn", apiLoad:216, apiPoll:188, s:"pullS",end:620,alloc:529,w:"pullW",load:1574, worker:"MooncakePullConnectorWorker",register:1559,
+    connector:"MooncakePullConnector", producerIO:"MooncakeSchedulerSendingThread", consumerIO:"MooncakePullRecvingThread", api:"moonConn", apiLoad:216, apiPoll:188, s:"pullS",end:620,alloc:529,w:"pullW",load:1574, worker:"MooncakePullConnectorWorker",register:1559,
     enqueueLabel:"add_requests(remote_engine_id, requests)",enqueue:1589,readLabel:"_execute_tp_transfer_bucket(...)",readAt:1330,pollLabel:"Worker.get_transfer_results()",poll:1592,schedulerAck:true,
     hold:"P scheduler 为源块保留 lease；D 的完成通知和 lease 管理支持释放或异常兜底。",
     read:"D 的接收线程按远端 engine 聚合任务，并使用源、目标 KV 块和远端地址执行 READ。",
@@ -304,15 +304,15 @@ const pd = {
   }),
   "pull-v1":pullVariant({
     title:"Mooncake V1 · Pull",desc:"MooncakeConnectorV1（历史 MooncakeConnector 实现）。P 端先发布块，D 再批量拉取。",
-    connector:"MooncakeConnector", api:"v1", apiLoad:1711, apiPoll:1707, s:"v1",end:2045,alloc:1987,w:"v1",load:4050, worker:"MooncakeConnectorWorker",register:2665,
+    connector:"MooncakeConnector", producerIO:"KVCacheSendingThread", consumerIO:"KVCacheRecvingThread", api:"v1", apiLoad:1711, apiPoll:1707, s:"v1",end:2045,alloc:1987,w:"v1",load:4050, worker:"MooncakeConnectorWorker",register:2665,
     enqueueLabel:"kv_recv_thread.add_request(...)",enqueue:4139,readLabel:"_transfer_kv_cache_all_groups(...)",readAt:812,pollLabel:"Worker.get_transfer_results()",poll:2810,doneAt:1522,delay:4162,
     hold:"P 为仍需发送的请求维护延期回收状态，等 D 的接收完成或相关超时清理。",
     read:"V1 在 mooncake_connector.py 内组织接收与完成通知。D 发起传输，方向为 P HBM → D HBM。",
     note:"与 V2 Pull 共享 P 先行的主顺序，类实现、侧信道和释放记账位于不同源码入口。"
   }),
   "hybrid":pullVariant({
-    title:"Mooncake Hybrid · Pull",desc:"MooncakeHybridConnector 保留 Pull 顺序，源和目标按 KV cache group 映射。",
-    connector:"MooncakeHybridConnector", api:"hybrid", apiLoad:1321, apiPoll:1316, s:"hybrid",end:1619,alloc:1568,w:"hybrid",load:2017, worker:"MooncakeConnectorWorker",register:1841,
+    title:"Mooncake Hybrid · Pull",desc:"配置名 MooncakeHybridConnector 对应 mooncake_hybrid_connector.py 中的 MooncakeConnector 类。源和目标按 KV cache group 映射。",
+    connector:"MooncakeConnector", producerIO:"KVCacheSendingThread", consumerIO:"KVCacheRecvingThread", api:"hybrid", apiLoad:1321, apiPoll:1316, s:"hybrid",end:1619,alloc:1568,w:"hybrid",load:2017, worker:"MooncakeConnectorWorker",register:1841,
     enqueueLabel:"kv_recv_thread.add_request(...)",enqueue:2059,readLabel:"_transfer_kv_cache_all_groups(...)",readAt:742,pollLabel:"Worker.get_finished()",poll:1996,doneAt:1156,delay:2102,
     hold:"P 通过 request_finished_all_groups() 提取并保留需要转交的多组 blocks。",
     read:"D worker 消费按组组织的本地/远端块和 layout，执行各组的拉取。",
@@ -331,7 +331,7 @@ function pushVariant(legacy) {
     desc:legacy ? "MooncakeLayerwiseConnector。D 先分配目标，P 按层推送；常规 wait_for_save() 为空操作。" : "显式 MooncakePushConnector，或 MooncakeConnectorV2 配置 use_layerwise=true。D 先分配目标，P 按层 WRITE。",
     handoff:"D 先分配 → D Scheduler 经 metaserver 通知 Proxy → Proxy 转发给 P → P 向 D 写入",
     note:legacy ? "旧版用自身的逐层发送线程和 DONE 记账。图标出当下源码的 scheduler 端 HTTP 提交和 bind 阶段准备。" : "V2 Push 的控制面 HTTP 请求由 D Scheduler 后台提交。正常结束直接回收 P 块，提前取消时可能保留已发布的块直至发送完成。",
-    p:chart("P · 按层发布 KV",pdLanes("P",connector,worker),
+    p:chart("P · 按层发布 KV",pdLanes("P",connector,worker,legacy?"KVCacheSendingLayerThread":"ThreadPoolExecutor"),
       pdRegistration(w,legacy?1384:235,"Worker 注册本地 KV 并初始化分层发送资源。"),
       section("接到 D 的目标块信息",
         call(PEER,S,"Proxy → P：传递 D 的目标 blocks","P 收到 do_remote_decode=True 与 D 的目标块、元数据端点等。",s,alloc),
@@ -357,7 +357,7 @@ function pushVariant(legacy) {
           result(IO,PEER,"send_done_send_signal(...)","旧版的完成通知在逐层发送路径内处理。","legacy",2129)]),
         ...collect(undefined,"active",148,[workerPoll()]),runnerOutput(),
         result(S,S,"正常完成后回收 P blocks","常规完成不要求等待 D 解码才释放 P KV。",s,done))),
-    d:chart("D · 先分配，再等待 P 写入",pdLanes("D",connector,worker),
+    d:chart("D · 先分配，再等待 P 写入",pdLanes("D",connector,worker,legacy?"KVCacheRecvingLayerThread":"MooncakeDecodeListenerThread"),
       pdRegistration(w,legacy?1384:235,"Worker 注册本地目标 KV 并初始化完成通知监听器。"),
       section("收到原始请求 / 分配目标",
         call(PEER,S,"Proxy → D：do_remote_prefill=True","D 先取得请求并读取 metaserver 信息。",s,alloc),
@@ -381,7 +381,7 @@ pd.d2rh = {
   title:"Mooncake D2RH · 两段 Pull",desc:"MooncakeD2RHConnectorV1。P HBM → D DRAM → D HBM，有两个不同的完成边界。",
   handoff:"P 先返回源块 → D 先 staging → P 收到第一跳完成即可释放源块 → D 再做 H2D",
   note:"有效的 D host 命中可省去第一跳，有效的 D HBM 前缀命中可减少第二跳。图展示两跳都需要搬运的路径。",
-  p:chart("P · 只保留至第一跳完成",pdLanes("P","MooncakeD2RHConnectorV1","MooncakeConnectorWorker"),
+  p:chart("P · 只保留至第一跳完成",pdLanes("P","MooncakeD2RHConnectorV1","MooncakeConnectorWorker","KVCacheSendingThread"),
     pdRegistration("d2rh",2235,"P 注册供第一跳读取的设备缓存。"),
     section("Prefill / 发布远程块",
       call(PEER,S,"Proxy 将请求发给 P","请求带 do_remote_decode=True；P 先执行模型。","guide",145),
@@ -391,7 +391,7 @@ pd.d2rh = {
     section("等待 D 的 staging 完成",
       data(WORKER,PEER,"P HBM → D DRAM","D 侧 staging 线程发起读取。","d2rh",1011),
       result(PEER,S,"第一跳 DONE → 回收 P 源块","P 的块只保护到 D 的 host staging 完成，不必继续保护 D 的 host-to-device 读取。","d2rh",1279))),
-  d:chart("D · 第一次进 DRAM，第二次进 HBM",pdLanes("D","MooncakeD2RHConnectorV1","MooncakeConnectorWorker","Staging / H2D 线程"),
+  d:chart("D · 第一次进 DRAM，第二次进 HBM",pdLanes("D","MooncakeD2RHConnectorV1","MooncakeConnectorWorker","D2RHThread / KVCacheRecvingThread"),
     pdRegistration("d2rh",2235,"D 注册设备缓存，同时准备 host staging 与 H2D 接收路径。"),
     section("前缀查询 / HBM 分配前",
       call(PEER,S,"Proxy → D：携带 P 源块","D 本地 prefix 命中数会带入 START_PULL。","d2rh",2162),
@@ -451,7 +451,7 @@ pd.sfa = {
 };
 
 
-const poolLanes = worker => ["Scheduler","ModelRunner","ActiveKVConnector","AscendStoreConnector",worker,"收发线程","Store 后端"];
+const poolLanes = (worker,io) => ["Scheduler","NPUModelRunner","ActiveKVConnector","AscendStoreConnector",worker,io,"Backend"];
 const poolRegistration = (layerwise=false) => section("启动时一次 / 注册缓存与启动传输线程",
   call(ACTIVE,CONNECTOR,"register_kv_caches(kv_caches)","ActiveKVConnector 构造时把各层的缓存张量交给 WORKER 角色 connector。","active",63),
   call(CONNECTOR,WORKER,"Worker.register_kv_caches(...)","AscendStoreConnector 委托当前 Worker 组织本地缓存布局，仍在 Worker 进程中。",layerwise?"layersW":"poolW",layerwise?574:740),
@@ -488,7 +488,7 @@ const bulkSave = (async=false) => [
   wait(WORKER,IO,"request_queue.join()","等待本轮 PUT 离开队列，防止下一 chunk 提前复用源页。","poolW",1711),
   ...collect("AscendStoreConnector 查询本轮发送、接收和失败状态。","poolConn",555,poolStatus({async})),runnerOutput()
 ];
-const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes("KVPoolWorker"),
+const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes("KVPoolWorker","KVCacheStoreSendingThread"),
   poolRegistration(),
   section("查询、分配 / 命中本轮使用",
     hit(),allocPool(false),dispatch(),
@@ -501,7 +501,7 @@ const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes("K
     exec("同一 step 计算未命中后缀","同步 GET 路径返回后，MR 才运行前向，消费已加载前缀。"),
     ...finish()),
   section("前向后 / 按角色写回",...bulkSave()));
-const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes("KVPoolWorker"),
+const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes("KVPoolWorker","KVCacheStoreRecvingThread / KVCacheStoreSendingThread"),
   poolRegistration(),
   section("Step A / 分配后挂起该请求",
     hit(),allocPool(true),parked(),dispatch(),
@@ -518,7 +518,7 @@ const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes("K
     ...bind("绑定当前计算 step 的 metadata。"),
     exec("前缀就绪 → 计算未命中后缀","加载完成和模型前向分属不同的调度阶段。示例假设获取了后续执行预算。"),
     ...finish(),...bulkSave(true)));
-const layerChart = chart("Layerwise · 在模型层边界 GET / PUT",poolLanes("LayerwiseKVPoolWorker"),
+const layerChart = chart("Layerwise · 在模型层边界 GET / PUT",poolLanes("LayerwiseKVPoolWorker","KVCacheStoreLayerRecvingThread / KVCacheStoreLayerSendingThread"),
   poolRegistration(true),
   section("每轮绑定 metadata / 建立逐层任务",
     hit(true),allocPool(false),dispatch(),
@@ -641,15 +641,23 @@ function drawChart(model, chartIndex, multiple) {
   lives.setAttribute("aria-hidden","true");
   const head=node("div","lane-head");
   for(const [index,lane] of lanes.entries()){
-    const heading=node("span",null,lane);
-    if(index===ACTIVE){heading.dataset.layer="active";heading.append(node("small",null,"MR 包装层"));}
-    if(index===CONNECTOR || index===WORKER){
-      if(index===CONNECTOR)heading.dataset.layer="connector";
+    const heading=node("span");
+    if(index===ACTIVE)heading.dataset.layer="active";
+    if(index===CONNECTOR)heading.dataset.layer="connector";
+    const names=index===IO?lane.split(" / "):[lane];
+    for(const [nameIndex,label] of names.entries()){
+      if(nameIndex>0)heading.append(" / ");
       const name=node("strong");
-      const parts=lane.match(/^(.+?)(Connector(?:V1|Worker)?|Worker)$/);
-      if(parts)name.append(parts[1],node("wbr"),parts[2]);
-      else name.textContent=lane;
-      heading.replaceChildren(name,node("small",null,index===CONNECTOR?"WORKER 角色":"传输实现"));
+      if(/^[A-Za-z_]\w+$/.test(label)){
+        // Break long class names at word boundaries while preserving copyable text.
+        label.split(/(?<=[a-z0-9])(?=[A-Z])/).forEach((part,i)=>{
+          if(i>0)name.append(node("wbr"));
+          name.append(part);
+        });
+      }else{
+        name.textContent=label;
+      }
+      heading.append(name);
     }
     head.append(heading);
     lives.append(node("i"));
