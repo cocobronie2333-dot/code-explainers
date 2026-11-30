@@ -263,6 +263,27 @@
         "vllm-ascend": "6a101a827e8af0f0341b8578203427c88fb78395",
         "vllm": "5df63a7203cdb9328d824a27b682e77c7b9928be"
       }
+    },
+    {
+      "slug": "active-kv-connector",
+      "category": "code",
+      "title": "ActiveKVConnector · 调用时序",
+      "summary": "通过可点击的时序图追踪 ActiveKVConnector 通用生命周期、7 种 P/D connector 及 KV Cache Pool Bulk 同步、异步与 Layerwise 的调度、传输和完成通知。",
+      "tags": [
+        "vLLM",
+        "Ascend",
+        "KV-Cache",
+        "PD",
+        "Pull",
+        "Push",
+        "Layerwise",
+        "ActiveKVConnector"
+      ],
+      "updated": "2026-11-30",
+      "source_revisions": {
+        "vllm": "c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15",
+        "vllm-ascend": "7f837ca080754c3a4e1c4ddc2d6d8a4d1e03f301"
+      }
     }
   ],
   "references": [

@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="交互式 vLLM Ascend 时序图，追踪 ActiveKVConnector、P/D 分离与 KV Cache Pool 的调度、搬运和完成通知。">
+<title>ActiveKVConnector · 调用时序</title>
+<style>
+:root{color-scheme:light;--paper:#f4f6f9;--surface:#fff;--ink:#172d45;--muted:#52677d;--line:#d7e1eb;--blue:#255d92;--blue-soft:#eff5fc;--teal:#08665b;--teal-soft:#eaf7f2;--amber:#805005;--amber-soft:#fff5df;--purple:#604e8c;--purple-soft:#f3effb;--mono:"Cascadia Mono",Consolas,monospace;--sans:Inter,"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.58 var(--sans)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,summary:focus-visible,.scroll:focus-visible{outline:3px solid #286eb0;outline-offset:3px}
+a{color:var(--blue);text-underline-offset:3px}
+code{font:0.91em var(--mono);overflow-wrap:anywhere}
+[hidden]{display:none!important}
+.shell{width:min(1480px,100%);margin:auto;padding:28px clamp(16px,4.2vw,60px) 52px}
+header{margin:0 0 25px;padding:0 0 23px;border-bottom:1px solid #c4d1df}
+.headerline{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.eyebrow{font:600 12px/1.5 var(--mono);letter-spacing:.08em;color:var(--teal)}
+.home{font-size:13px;text-decoration:none}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(29px,5.4vw,52px);line-height:1.16;letter-spacing:-.045em;margin:10px 0 8px}
+h1 span{display:inline-block;font-family:var(--mono);font-size:.88em;letter-spacing:-.055em;overflow-wrap:anywhere}
+header p,.intro p{color:var(--muted)}
+.nav,.choices,.roles{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.nav{margin:0 0 15px}
+.nav button,.choices button,.roles button{min-height:42px;border:1px solid #c6d5e2;border-radius:8px;background:var(--surface);padding:7px 13px;text-align:left;transition:background-color .12s,border-color .12s}
+.nav button{font-weight:650;padding-inline:19px}
+.nav button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+.choices button[aria-pressed=true],.roles button[aria-pressed=true]{background:var(--teal-soft);color:var(--teal);border-color:var(--teal);font-weight:650}
+button:hover{border-color:var(--blue)}
+.choicebar{display:flex;align-items:flex-start;flex-wrap:wrap;gap:10px 18px;margin-bottom:15px}
+.control-label{align-self:center;color:var(--muted);font-size:13px;font-weight:650}
+.roles{margin:0 0 20px}
+.intro{display:grid;gap:5px;margin:19px 0 14px}
+h2{font-size:clamp(22px,3.1vw,30px);line-height:1.26;overflow-wrap:anywhere}
+.handoff{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;padding:10px 13px;background:var(--blue-soft);border:1px solid #d4e4f4;border-radius:8px;margin:12px 0 15px;color:var(--blue)}
+.handoff strong{color:var(--ink);font-size:13px}
+.legend{display:flex;gap:7px 15px;flex-wrap:wrap;margin:0 0 11px;color:var(--muted);font-size:12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:21px;border-bottom:2px solid var(--blue)}
+.legend .data{border-color:var(--teal)}
+.legend .wait{border-color:var(--amber);border-bottom-style:dotted}
+.legend .result{border-color:var(--purple);border-bottom-style:dashed}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(248px,300px);align-items:start;gap:16px}
+.diagrams{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.chart{min-width:0}
+.scroll{overflow:auto;border:1px solid var(--line);background:var(--surface);border-radius:12px}
+.board{min-width:620px;position:relative;isolation:isolate;padding-bottom:10px}
+.lives{position:absolute;inset:60px 0 9px;display:grid;grid-template-columns:repeat(var(--lanes),1fr);z-index:-1;pointer-events:none}
+.lives i{justify-self:center;height:100%;border-left:1px dashed #9eb2c6}
+.lane-head,.step-list li{display:grid;grid-template-columns:repeat(var(--lanes),minmax(0,1fr))}
+.lane-head{background:#f7faff;border-bottom:1px solid var(--line);min-height:60px}
+.lane-head span{align-self:center;text-align:center;font-size:13px;font-weight:720;padding:8px 5px;overflow-wrap:anywhere}
+.lane-head span:nth-child(n+3){color:var(--teal)}
+.stage{margin:10px 9px 3px;padding:5px 9px;border:1px solid #d9e4ee;border-radius:5px;background:#eff4f9;font-size:13px;font-weight:700}
+.step-list{list-style:none;margin:0;padding:0}
+.step-list li{min-height:51px;padding-block:3px;align-items:center;position:relative}
+.step{grid-column:var(--start)/var(--end);position:relative;z-index:1;min-width:0;min-height:43px;padding:4px 7px;border:1px solid transparent;border-radius:7px;background:transparent;display:grid;align-content:center;gap:4px}
+.step:hover,.step[aria-pressed=true]{background:var(--blue-soft);border-color:#aac5df}
+.step[data-kind=data]:hover,.step[data-kind=data][aria-pressed=true]{background:var(--teal-soft);border-color:#9ecabe}
+.step[data-kind=wait]:hover,.step[data-kind=wait][aria-pressed=true]{background:var(--amber-soft);border-color:#d8b97d}
+.step[data-kind=result]:hover,.step[data-kind=result][aria-pressed=true]{background:var(--purple-soft);border-color:#c8bbe0}
+.step-text{justify-self:center;position:relative;z-index:1;background:var(--surface);border-radius:4px;padding:0 6px;font-size:13px;line-height:1.46;overflow-wrap:anywhere;max-width:100%}
+.step:hover .step-text,.step[aria-pressed=true] .step-text{background:transparent}
+.step .route{height:3px;position:relative;border-top:2px solid var(--blue);margin:0 var(--inset)}
+.step[data-kind=data] .route{border-color:var(--teal);color:var(--teal)}
+.step[data-kind=wait] .route{border-color:var(--amber);border-top-style:dotted;color:var(--amber)}
+.step[data-kind=result] .route{border-color:var(--purple);border-top-style:dashed;color:var(--purple)}
+.route{color:var(--blue)}
+.route::after{content:"";position:absolute;right:-1px;top:-5px;border-left:7px solid currentColor;border-block:4px solid transparent}
+.step[data-dir=back] .route::after{right:auto;left:-1px;border-left:0;border-right:7px solid currentColor}
+.step[data-dir=self] .route{width:8px;height:8px;border:0;background:currentColor;border-radius:50%;justify-self:center;margin:0}
+.step[data-dir=self] .route::after{display:none}
+.detail{position:sticky;top:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:16px;min-width:0}
+.detail h3{font-size:18px;line-height:1.33;overflow-wrap:anywhere;margin:6px 0 10px}
+.detail p{font-size:14px;overflow-wrap:anywhere}
+.detail .step-meta{color:var(--teal);font-size:12px;font-weight:700}
+.detail dl{font-size:13px;margin:14px 0 0}
+.detail dt{font-weight:700;margin-top:9px}
+.detail dd{margin:2px 0 0;color:var(--muted);overflow-wrap:anywhere}
+.detail a{display:block;margin-top:12px;font-size:13px}
+.compare-caption{font-size:17px;margin:2px 0 6px}
+.scene-note{margin:16px 0 0;color:var(--muted);font-size:13px;border-left:3px solid #b6c8d9;padding-left:11px}
+footer{margin-top:25px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:13px}
+footer p+ p{margin-top:5px}
+.source-ref{margin-right:12px;display:inline-block}
+.mobile-hint,.detail-close{display:none}
+@media(max-width:980px){.layout{grid-template-columns:minmax(0,1fr)}.detail{display:none;position:fixed;z-index:3;inset:auto 12px 12px;max-height:60vh;overflow:auto;padding-right:48px;box-shadow:0 5px 30px #172d452b}.detail[data-mobile-open]{display:block}.detail-close{display:block;position:absolute;right:12px;top:12px;border:1px solid var(--line);background:var(--blue-soft);border-radius:6px;padding:4px 8px;font-size:12px}.detail h3{margin-bottom:5px}.detail dl{display:flex;gap:6px 14px;flex-wrap:wrap;margin-top:7px}.detail dt{margin-top:0}.detail a{margin-top:7px}.mobile-hint{display:block;color:var(--muted);font-size:12px;margin:-2px 0 9px}.intro{margin-top:12px}}
+@media(max-width:420px){.shell{padding-inline:12px}.nav button,.choices button,.roles button{padding-inline:10px}.choicebar{gap:4px}.control-label{width:100%}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body><main class="shell">
+<header>
+<div class="headerline"><div class="eyebrow">vLLM V1 / MODEL RUNNER V2 / ASCEND</div><a id="catalog-link" class="home" data-explainer-home href="../?category=code">讲解目录 ↗</a></div>
+<h1><span>ActiveKVConnector</span> 调用时序</h1>
+<p>从 Scheduler 的传输计划，到 Worker 的加载、保存和完成回报。</p>
+</header>
+<nav id="modes" class="nav" aria-label="流程类别">
+<button type="button" data-mode="overview">通用生命周期</button>
+<button type="button" data-mode="pd">P/D 分离</button>
+<button type="button" data-mode="pool">KV Cache Pool</button>
+</nav>
+<div id="choicebar" class="choicebar" hidden><span id="choice-label" class="control-label"></span><div id="choices" class="choices" role="group" aria-labelledby="choice-label"></div></div>
+<div id="roles" class="roles" role="group" aria-label="P/D 节点" hidden>
+<button type="button" data-role="p">P · Prefill</button><button type="button" data-role="d">D · Decode</button><button type="button" data-role="both">P / D 对照</button>
+</div>
+<div class="intro"><h2 id="scene-name"></h2><p id="scene-description"></p></div>
+<div id="handoff" class="handoff" hidden><strong id="handoff-label"></strong><span id="handoff-text"></span></div>
+<div class="legend" aria-label="箭头图例"><span><i></i>计划 / 调用</span><span><i class="data"></i>提交 / 搬运</span><span><i class="wait"></i>等待 / 准入</span><span><i class="result"></i>结果 / 回收</span></div>
+<p class="mobile-hint">泳道可左右滑动。点击箭头查看步骤和源码。</p>
+<div class="layout"><div id="diagrams" class="diagrams"></div><aside id="step-detail" class="detail" aria-label="步骤详情" tabindex="-1">
+<button id="detail-close" class="detail-close" type="button">关闭</button><p class="step-meta" id="detail-meta" aria-live="polite"></p><h3 id="detail-title"></h3><p id="detail-text"></p><dl><dt>调用方 → 接收方</dt><dd id="detail-route"></dd></dl><a id="detail-source" target="_blank" rel="noopener noreferrer"></a>
+</aside></div>
+<p id="scene-note" class="scene-note"></p>
+<footer>
+<p>图中的行表示调用顺序和依赖。传输提交与传输完成分别标出，行距不表示耗时。</p>
+<p><a class="source-ref" href="https://github.com/vllm-project/vllm/tree/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15">vLLM c410543d9 ↗</a><a class="source-ref" href="https://github.com/vllm-project/vllm-ascend/tree/7f837ca080754c3a4e1c4ddc2d6d8a4d1e03f301">vLLM Ascend 7f837ca080 ↗</a></p>
+</footer></main>
+<script>
+
+
+"use strict";
+const revisions = {
+  v: ["vllm", "c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15"],
+  a: ["vllm-ascend", "7f837ca080754c3a4e1c4ddc2d6d8a4d1e03f301"]
+};
+const transfer = "vllm_ascend/distributed/kv_transfer/";
+const src = {
+  active:["v","vllm/v1/worker/gpu/kv_connector.py"],
+  engine:["v","vllm/v1/engine/core.py"],
+  schedule:["v","vllm/v1/core/sched/scheduler.py"],
+  runner:["v","vllm/v1/worker/gpu/model_runner.py"],
+  patch:["a","vllm_ascend/patch/worker/patch_model_runner.py"],
+  hooks:["a","vllm_ascend/attention/utils.py"],
+  guide:["a","docs/source/developer_guide/Design_Documents/disaggregated_prefill.md"],
+  v1:[ "a",transfer+"kv_p2p/mooncake_connector.py"],
+  hybrid:["a",transfer+"kv_p2p/mooncake_hybrid_connector.py"],
+  legacy:["a",transfer+"kv_p2p/mooncake_layerwise_connector.py"],
+  pullS:["a",transfer+"kv_p2p/mooncake/pull_scheduler.py"],
+  baseS:["a",transfer+"kv_p2p/mooncake/base_scheduler.py"],
+  pullW:["a",transfer+"kv_p2p/mooncake/pull_worker.py"],
+  pushS:["a",transfer+"kv_p2p/mooncake/push_scheduler.py"],
+  pushW:["a",transfer+"kv_p2p/mooncake/push_worker.py"],
+  d2rh:["a",transfer+"kv_p2p/mooncake_d2rh_connector.py"],
+  sfaS:["a",transfer+"kv_p2p/sfa_pd_rd2h/scheduler.py"],
+  sfaW:["a",transfer+"kv_p2p/sfa_pd_rd2h/worker.py"],
+  sfaRead:["a",transfer+"kv_p2p/sfa_pd_rd2h/read_thread.py"],
+  poolS:["a",transfer+"kv_pool/ascend_store/pool_scheduler.py"],
+  poolW:["a",transfer+"kv_pool/ascend_store/pool_worker.py"],
+  poolConn:["a",transfer+"kv_pool/ascend_store/ascend_store_connector.py"],
+  poolIO:["a",transfer+"kv_pool/ascend_store/kv_transfer.py"],
+  layersS:["a",transfer+"kv_pool/ascend_store/layerwise/pool_scheduler.py"],
+  layersW:["a",transfer+"kv_pool/ascend_store/layerwise/pool_worker.py"]
+};
+const step = (from,to,kind,label,detail,key,line) => ({from,to,kind,label,detail,key,line});
+const section = (name,...steps) => ({name,steps});
+const chart = (title,lanes,...sections) => ({title,lanes,sections});
+const call = (f,t,l,d,k,n) => step(f,t,"call",l,d,k,n);
+const data = (f,t,l,d,k,n) => step(f,t,"data",l,d,k,n);
+const wait = (f,t,l,d,k,n) => step(f,t,"wait",l,d,k,n);
+const result = (f,t,l,d,k,n) => step(f,t,"result",l,d,k,n);
+const bind = (d,k="active",n=87) => call(1,2,"pre_forward() → bind metadata",d,k,n);
+const asyncLaunch = d => data(1,2,"post_forward() → start_load_kv()",d,"active",136);
+const exec = (label="执行模型前向",detail="Runner 执行目标模型前向或 graph replay。") => call(1,1,label,detail,"runner",2150);
+const finish = (label="finish_forward()",detail="目标模型前向结束后，Runner 调用包装层并转发给底层 connector。") => call(1,2,label,detail,"runner",2199);
+const poll = (d="包装层收集发送、接收和失败状态，随 ModelRunnerOutput 回到 Scheduler。",k="active",n=146) => result(2,0,"KVConnectorOutput",d,k,n);
+const reportRecv = (d="Scheduler 处理 finished_recving。成功接收的请求在后续调度中离开 WAITING_FOR_REMOTE_KVS。") => result(2,0,"finished_recving → 可重新调度",d,"schedule",3653);
+const parked = (d="有异步外部命中时先分配接收块，把该请求置为 WAITING_FOR_REMOTE_KVS，本轮不为它调度模型 token。") => wait(0,0,"WAITING_FOR_REMOTE_KVS",d,"schedule",1548);
+const zero = () => call(1,1,"零 token 时走 no_forward()", "无模型前向也会按序执行包装层的 pre_forward、finish_forward、post_forward。若 batch 有别的 token，就从正常 step 的 post_forward 提交。","active",168);
+const nextDecode = (d="D 在后续 step 执行模型前向，进入生成流程。") => exec("后续 step 开始 Decode",d);
+const ov = {
+  title:"通用生命周期", desc:"从 EngineCore 到 Worker：初始化、每轮前向、收尾，以及独立的零 token 和捕获路径。",
+  note:"Ascend V2 继承上游 Runner 执行路径。图中的 pool() 是模型的池化输出方法，KV Cache Pool 则是独立的 KV 存取机制。",
+  charts:[chart("ActiveKVConnector 生命周期",["EngineCore / Scheduler","ModelRunner V2","ActiveKVConnector","WORKER Connector"],
+    section("启动 / 注册 KV 张量",
+      call(1,2,"initialize_kv_cache() → __init__()", "存在 KV transfer group 时 get_kv_connector() 返回 ActiveKVConnector，否则使用 NO_OP_KV_CONNECTOR。这里链接到 Ascend 的初始化接入。","patch",236),
+      call(2,3,"register_kv_caches() / host copy ops","注册各层 KV cache 张量，同时设置 copy_kv_blocks。","active",63)),
+    section("正常 step / 目标模型前向",
+      call(0,1,"execute_model(SchedulerOutput)","Scheduler 构建 kv_connector_metadata，并通过 Executor 派发本轮执行。","engine",737),
+      call(1,2,"pre_forward(scheduler_output, …)","在 eager、piecewise 或 FULL 图回放前调用。","runner",2155),
+      call(2,3,"handle_preemptions() → bind metadata","包装层处理抢占、绑定本轮计划。逐层实现可以在绑定时准备任务。","active",87),
+      call(2,2,"_build_load_kwargs()","暂存 scheduler output、请求索引、请求 ID、token 数和可选 attention metadata。无 input_batch 时返回空字典。","active",99),
+      data(2,3,"同步标志为真：_start_load_kv()","has_sync_kv_loads 为真时在前向前调用；未启动时保留参数，供 post_forward 使用。","active",94),
+      call(1,3,"前向 / 按需执行层内 hook","逐层 connector 可以等待当前层 KV 就绪，或在本层 KV 写入后提交保存。","hooks",691),
+      call(1,2,"finish_forward()","目标模型前向返回后立即调用；底层实现可在此处理 target-only 收尾。","runner",2199)),
+    section("收尾 / sample_tokens() 或 pool()",
+      call(1,2,"post_forward(finished_req_ids, …)","生成在 sample_tokens() 中调用，PP 非末级也有自己的调用点。池化模型的入口是 pool()。","runner",2361),
+      data(2,3,"有待提交参数：_start_load_kv()","仅当此前还有暂存参数时，补调底层 start_load_kv()。","active",136),
+      wait(2,3,"默认 wait_for_save() → 收集结果 → clear","默认在 post_forward 中等待保存、读取传输结果/错误/统计，然后清理 metadata。","active",145),
+      wait(1,2,"有 speculator 时：draft 后 finalize_step()","生成路径先使用 defer_finalize=True 收集输出，之后将 wait_for_save() 和 clear_connector_metadata() 放到 draft 阶段之后。","runner",2446),
+      result(1,0,"ModelRunnerOutput.kv_connector_output","Scheduler 收集 Worker 结果，并更新 scheduler 侧的 connector。","schedule",3653)),
+    section("其他入口",
+      call(1,2,"no_forward(scheduler_output)","execute_model() 的零 token 分支调用它。包装层仍执行 pre_forward → finish_forward → post_forward，返回 KV connector 结果。","runner",1880),
+      call(1,2,"dummy run 前后 set_disabled(True / False)","暂停时清空全局 KV connector agent，使层内 hook 无法调用它。dummy 执行后恢复。","runner",969),
+      call(1,2,"capture_model() 后 reset_capture_state()","图捕获后调用底层 connector 清理捕获状态。","runner",1223)))]
+};
+
+const pLanes = ["P Scheduler","P Runner / Active","P Connector / 线程","Proxy / D"];
+const dLanes = ["D Scheduler","D Runner / Active","D Connector / 线程","Proxy / P"];
+function pullVariant(cfg) {
+  return {
+    title:cfg.title, desc:cfg.desc,
+    handoff:"P 先算 → Proxy 转交 remote_block_ids、remote_request_id 等 → D 发起 READ",
+    note:cfg.note,
+    p:chart("P · 产出 KV 并保留源块",pLanes,
+      section("接收预填充请求",
+        call(3,0,"Proxy → P：do_remote_decode=True","Proxy 先向 P 发起一次短生成请求，要求在结束时提供远端解码所需的 KV 元数据。","guide",40),
+        call(0,1,"调度 Prefill / 派发模型执行","P 调度 prompt token 并分配本地 KV blocks。","engine",737),
+        exec("Prefill 写入 P HBM","本轮模型前向写入 P 的 KV cache；D 的批量读取发生在后续交接之后。")),
+      section("结束 Prefill / 交接",
+        result(1,0,"P 返回模型结果","EngineCore 将输出交给 Scheduler 处理完成状态。","engine",752),
+        result(0,3,"request_finished() → KV transfer params","发布 do_remote_prefill=True、remote_block_ids、端点和远端 req ID；需要传输的源块延期释放。",cfg.s,cfg.end),
+        wait(2,3,"保留源块，等待 D 的完成通知",cfg.hold,cfg.s,cfg.end),
+        result(3,0,"接收完成 → 回收 P blocks","D 读完通知 P；P 的完成记账使被延期的源块可释放。",cfg.s,cfg.end))),
+    d:chart("D · 异步读取后开始解码",dLanes,
+      section("收到 P 元数据，分配目标",
+        call(3,0,"Proxy → D：do_remote_prefill=True","Proxy 附带 P 返回的地址和块表。D 先查本地前缀，再计算需要远端补齐的 token。","schedule",1132),
+        call(0,0,"匹配远端前缀 → 分配 / build metadata","target block IDs 由 D 的 KVCacheManager 分配，connector 将源、目标及请求标识写入本轮计划。",cfg.s,cfg.alloc),
+        parked(),
+        call(0,1,"下发接收计划","SchedulerOutput.kv_connector_metadata 将 D 端接收计划带给 worker。","schedule",1798),
+        zero(),
+        bind("绑定 D 的本轮接收 metadata。")),
+      section("读取 P HBM / 完成通知",
+        asyncLaunch("没有其它同步 load 要求时，包装层在 post_forward 提交；有同步 load 的混合 batch 会在 pre_forward 启动底层方法。"),
+        data(3,2,"READ · P HBM → D HBM",cfg.read,cfg.w,cfg.load),
+        result(2,3,"DONE / 允许 P 回收源块","完成通知与本地 decode 准入分开记录，源块回收走 P 侧协议。",cfg.w,cfg.load),
+        reportRecv(),
+        nextDecode()))
+  };
+}
+const pd = {
+  "pull-v2":pullVariant({
+    title:"Mooncake V2 · Pull",desc:"MooncakePullConnector，或 MooncakeConnectorV2 默认模式。D 从 P 的设备 KV 块批量读取。",
+    s:"pullS",end:620,alloc:529,w:"pullW",load:1574,
+    hold:"P scheduler 为源块保留 lease；D 的完成通知和 lease 管理支持释放或异常兜底。",
+    read:"D 的接收线程按远端 engine 聚合任务，并使用源、目标 KV 块和远端地址执行 READ。",
+    note:"Pull V2 的 Scheduler 和 Worker 实现拆分在 mooncake/pull_scheduler.py 与 pull_worker.py。这里展示正常、仍需远端补齐的请求。"
+  }),
+  "pull-v1":pullVariant({
+    title:"Mooncake V1 · Pull",desc:"MooncakeConnectorV1（历史 MooncakeConnector 实现）。P 端先发布块，D 再批量拉取。",
+    s:"v1",end:2045,alloc:1987,w:"v1",load:4050,
+    hold:"P 为仍需发送的请求维护延期回收状态，等 D 的接收完成或相关超时清理。",
+    read:"V1 在 mooncake_connector.py 内组织接收与完成通知。D 发起传输，方向为 P HBM → D HBM。",
+    note:"与 V2 Pull 共享 P 先行的主顺序，类实现、侧信道和释放记账位于不同源码入口。"
+  }),
+  "hybrid":pullVariant({
+    title:"Mooncake Hybrid · Pull",desc:"MooncakeHybridConnector 保留 Pull 顺序，源和目标按 KV cache group 映射。",
+    s:"hybrid",end:1619,alloc:1568,w:"hybrid",load:2017,
+    hold:"P 通过 request_finished_all_groups() 提取并保留需要转交的多组 blocks。",
+    read:"D worker 消费按组组织的本地/远端块和 layout，执行各组的拉取。",
+    note:"多组块和组内布局影响 READ 的描述符。外部 token、请求准入与完成回收仍使用 Pull 生命周期。"
+  })
+};
+function pushVariant(legacy) {
+  const s = legacy ? "legacy" : "pushS", w = legacy ? "legacy" : "pushW";
+  const alloc = legacy ? 1005 : 80, meta = legacy ? 1077 : 133, done = legacy ? 1191 : 199;
+  return {
+    title:legacy ? "Mooncake 旧版 · Layerwise Push" : "Mooncake V2 · Layerwise Push",
+    desc:legacy ? "MooncakeLayerwiseConnector。D 先分配目标，P 按层推送；常规 wait_for_save() 为空操作。" : "显式 MooncakePushConnector，或 MooncakeConnectorV2 配置 use_layerwise=true。D 先分配目标，P 按层 WRITE。",
+    handoff:"D 先分配 → D Scheduler 经 metaserver 通知 Proxy → Proxy 转发给 P → P 向 D 写入",
+    note:legacy ? "旧版用自身的逐层发送线程和 DONE 记账。图标出当下源码的 scheduler 端 HTTP 提交和 bind 阶段准备。" : "V2 Push 的控制面 HTTP 请求由 D Scheduler 后台提交。正常结束直接回收 P 块，提前取消时可能保留已发布的块直至发送完成。",
+    p:chart("P · 按层发布 KV",pLanes,
+      section("接到 D 的目标块信息",
+        call(3,0,"Proxy → P：传递 D 的目标 blocks","P 收到 do_remote_decode=True 与 D 的目标块、元数据端点等。",s,alloc),
+        call(0,1,"update_state_after_alloc() → build metadata","记录 P 源块和当轮传输计划。"+(legacy?"绑定时准备每层映射。":"V2 在有待发送任务时保证 pre_forward 启动准备。"),s,meta),
+        bind(legacy?"绑定时 prepare_layerwise_step() 初始化本轮传输映射，P 不依赖延迟的 start_load_kv() 准备逐层发送。":"绑定 chunk 计划。调度器设置同步标志，使 P 的 start_load_kv 在 forward 前准备状态。",legacy?"legacy":"pushS",legacy?1790:133),
+        ...(legacy?[]:[call(1,2,"start_load_kv()：准备 chunk / 查询 D layout","在模型前向之前安装本轮任务并启动或复用远端 layout 查询。","pushW",283)])),
+      section("Prefill 前向 / 每层 KV 写入后",
+        exec("Prefill 写入本层 KV","Attention 写入 P 的本层 cache，随后由 scatter hook 或层末 hook 提供保存事件。"),
+        data(1,2,"save_kv_layer()：登记事件并提交","设备事件保护本层源 KV 的可读性，发送任务按当前 chunk 的可发送范围生成。",w,legacy?1884:882),
+        data(2,3,"WRITE · P HBM → D HBM","逐层传输到 D 已分配的目标块。D 侧以完成信号推进请求。",w,legacy?2129:823),
+        finish(),
+        ...(legacy?[result(2,3,"发送线程推进 DONE","旧版的完成通知在逐层发送路径内处理。包装层照常调用 wait_for_save()，该实现是空操作。","legacy",862)]:[wait(1,2,"wait_for_save()：刷尾并等待 WRITE / DONE","flush 剩余范围并等待本轮查询、WRITEs 和 terminal DONE。存在 speculator 时由 finalize_step 触发。","pushW",912)]),
+        result(0,0,"正常完成后回收 P blocks","常规完成不要求等待 D 解码才释放 P KV。",s,done))),
+    d:chart("D · 先分配，再等待 P 写入",dLanes,
+      section("收到原始请求 / 分配目标",
+        call(3,0,"Proxy → D：do_remote_prefill=True","D 先取得请求并读取 metaserver 信息。",s,alloc),
+        call(0,0,"分配 D blocks → update_state_after_alloc()","D 选定目标 blocks，并为远端 prefill 建立接收计划。",s,alloc),
+        call(0,3,"Scheduler 后台 POST metaserver","D scheduler 提交目标 blocks。Proxy 据此向 P 发起预填充。",s,legacy?1052:131),
+        parked(),
+        call(0,1,"build_connector_meta() → 派发计划","worker 获得本轮接收和本地请求标识。",s,meta),
+        zero(),
+        asyncLaunch("worker 安装 D 端接收记账；本轮零 token 时由 no_forward 间接进入 post_forward。")),
+      section("远端 WRITE / Decode 准入",
+        data(3,2,"P WRITE 到 D 已分配的块","D 的角色是接收 P 写入，不需要自己对 P 发起 bulk READ。",w,legacy?2129:111),
+        wait(2,2,"按完成条件汇总 DONE",legacy?"D 的接收线程按请求与发送组处理完成信号。":"D 汇总全部应答 P ranks（含无 WRITE 的 rank），允许完成通知先于 worker 侧本轮 metadata 到达。",w,legacy?639:111),
+        reportRecv(),
+        nextDecode()))
+  };
+}
+pd["push-v2"] = pushVariant(false);
+pd["push-v1"] = pushVariant(true);
+pd.d2rh = {
+  title:"Mooncake D2RH · 两段 Pull",desc:"MooncakeD2RHConnectorV1。P HBM → D DRAM → D HBM，有两个不同的完成边界。",
+  handoff:"P 先返回源块 → D 先 staging → P 收到第一跳完成即可释放源块 → D 再做 H2D",
+  note:"有效的 D host 命中可省去第一跳，有效的 D HBM 前缀命中可减少第二跳。图展示两跳都需要搬运的路径。",
+  p:chart("P · 只保留至第一跳完成",pLanes,
+    section("Prefill / 发布远程块",
+      call(3,0,"Proxy 将请求发给 P","请求带 do_remote_decode=True；P 先执行模型。","guide",145),
+      exec("Prefill 写入 P HBM"),
+      result(0,3,"request_finished()：发布 P 块并延期释放","P 将源 KV 的块信息交给 Proxy，再由 Proxy 传给 D。","d2rh",1991)),
+    section("等待 D 的 staging 完成",
+      data(2,3,"P HBM → D DRAM","D 侧 staging 线程发起读取。","d2rh",1011),
+      result(3,0,"第一跳 DONE → 回收 P 源块","P 的块只保护到 D 的 host staging 完成，不必继续保护 D 的 host-to-device 读取。","d2rh",1279))),
+  d:chart("D · 第一次进 DRAM，第二次进 HBM",dLanes,
+    section("前缀查询 / HBM 分配前",
+      call(3,0,"Proxy → D：携带 P 源块","D 本地 prefix 命中数会带入 START_PULL。","d2rh",2162),
+      call(0,2,"get_num_new_matched_tokens() → START_PULL","D Scheduler 向各 D staging worker 发出 START_PULL；未 READY 时返回 (None, False)，下轮重试。","d2rh",2162),
+      data(3,2,"第一跳 READ · P HBM → D DRAM","D staging worker 把还需远端读取的段放到本地 host staging；可跳过有效 host 命中。","d2rh",1011),
+      result(2,3,"第一跳完成 → 通知 P","释放 P 侧的数据生命周期与 D 后续 H2D 解耦。","d2rh",1279),
+      result(2,0,"staging READY 后，Scheduler 可分配 HBM","查询返回外部命中数，命中数大于 0 时走异步 load。","d2rh",2204)),
+    section("目标 HBM 分配后 / H2D",
+      parked("分配实际 HBM 目的 blocks 后，请求进入 WAITING_FOR_REMOTE_KVS，等第二跳结果。"),
+      call(0,1,"派发 H2D metadata","D 端本轮 metadata 带来本地目标 blocks；host staging 已完成。","d2rh",2219),
+      asyncLaunch("经过 ActiveKVConnector 提交本轮异步加载。底层根据已登记的 staging block map 找到 D 的 host 源。"),
+      data(2,2,"第二跳 · D DRAM → D HBM","按 block map 取 staging 源地址并写入 D 的 device blocks。host blocks 要保留到相关读取完成。","d2rh",1355),
+      reportRecv(),nextDecode()))
+};
+pd.sfa = {
+  title:"SFA Remote D2H · 分层读取",desc:"SfaRemoteD2HConnector。D 先准备目的块，按 P 的层就绪通知发起 MemFabric READ，主 MLA 与 indexer 有不同目的地。",
+  handoff:"D 先分配 → P 逐层通知 READ_READY_BATCH → D READ → D 回复 READ_DONE",
+  note:"此图展示常规 MemFabric SFA 路径。Copy SFA 热区尾块和 DSpark resident draft context 的额外映射属于同一协议的扩展。",
+  p:chart("P · 发布每层源块可读事件",pLanes,
+    section("收到 D 目标信息",
+      call(3,0,"Proxy → P：携带 D 的接收信息","D 已准备目标块和接收侧状态，P 记录源块与需发送范围。","sfaS",113),
+      call(0,1,"build_connector_meta() → Prefill","生成 P 的本轮分层发送 metadata。","sfaS",155),
+      bind("P 绑定本轮元数据以供逐层 hook 使用。","sfaW",242)),
+    section("每层 KV 写入后 / 通知 D 读取",
+      exec("本层 KV scatter 到 P HBM"),
+      data(1,2,"on_kv_cache_written() / save_kv_layer()","scatter 后的 hook 登记事件并派发。没有早期通知的层由层末 hook 补交。","sfaW",1045),
+      data(2,3,"READ_READY_BATCH：P 告知 D 源可读","这是控制通知。D 后续用 MemFabric 读取 P HBM。","sfaRead",263),
+      wait(3,2,"READ_DONE：确认 D 已读完该层","D 返回 READ_DONE，P 的源 slot 复用受该层 READ 完成保护。","sfaRead",1108),
+      result(0,0,"request_finished() 清理发送跟踪","P 的 scheduler 清理提前结束时遗留的跟踪项；常规路径在最后 chunk 已处理。","sfaS",226))),
+  d:chart("D · 分层读取到不同存储层",dLanes,
+    section("接收准备",
+      call(3,0,"Proxy → D：do_remote_prefill=True","D Scheduler 确定需补齐的外部 token，主 MLA 和 indexer 是不同 KV cache group。","sfaS",331),
+      call(0,3,"分配块并转交 P 的任务","D 保存主 cache/import 与 indexer 目的块；通过 metaserver 协调 P。","sfaS",374),
+      parked(),
+      call(0,1,"派发本地接收表","本轮 connector metadata 带来请求 ID 和 D 本地块组。","sfaS",482),
+      asyncLaunch("D Worker 安装按请求的接收元数据和块表，供读取线程使用。")),
+    section("分层 READ / 完成后解码",
+      call(3,2,"收到 READ_READY_BATCH","read thread 等待目的块可用，解析 P 的分层描述符。","sfaRead",263),
+      data(3,2,"主 MLA → D host pool，indexer → D HBM","D 通过 MemFabric READ 从 P HBM 搬运不同类型的 cache。","sfaRead",1032),
+      result(2,3,"READ_DONE / READ_FAILED","D 给 P 回应本层 read 的结果，帮助 P 管理源页复用。","sfaRead",314),
+      reportRecv("D 汇总传输结果，只有接收完成并符合准入条件才让后续 step 调度 Decode。"),
+      nextDecode()))
+};
+
+
+const poolLanes = ["Scheduler","Runner / Active","AscendStore Worker","Store / I/O 线程"];
+const hit = (layerwise=false) => call(0,3,"本地 prefix 后查询池化命中",
+  layerwise ? "LayerwiseKVPoolScheduler 查询前缀可读性，再换算可复用 token。以同一请求为例，只给本地未满足的前缀范围准备 GET。" :
+  "先读本地 prefix，再按 block hash 查询外部 Store 命中。示例中本地已覆盖一段、池内还命中一段，LoadSpec 记录两个长度；另有后缀要计算。",
+  layerwise?"layersS":"poolS",layerwise?118:253);
+const allocPool = (async) => call(0,0,"分配目标 blocks → can_load=True",
+  "update_state_after_alloc() 在块分配成功后确认 LoadSpec，build_connector_meta() 带出 blocks 与命中信息。"+(async?"load_async=True 会登记异步接收请求。":"这个请求可与其未命中后缀一起进入模型 step。"),
+  "poolS",376);
+const dispatch = (d="Worker 收到 scheduler metadata，包含请求的 load/save 计划和目标 blocks。") => call(0,1,"派发 SchedulerOutput",d,"poolS",650);
+const bulkSave = () => [
+  wait(1,2,"post_forward() → wait_for_save()","在可写角色且有可保存数据时，bulk worker 录制设备事件，把本轮保存请求组批。speculator 路径在 finalize_step 触发本步。","poolW",1711),
+  data(2,3,"发送线程等待事件 → 批量 PUT","设备事件确保源 KV 已写好。发送线程按保存边界生成 key、地址和长度，提交给存储后端。","poolIO",771),
+  wait(2,3,"request_queue.join()：保护源块","Runner 等当前队列退出 PUT 再继续，避免下一 chunk 提前复用源页。load_async 只改变 GET 路径。","poolW",1711),
+  poll("输出传输完成与失败状态，随后默认清理本轮 metadata。","poolConn",555)
+];
+const bulkSync = chart("Bulk · 同步加载（load_async=false）",poolLanes,
+  section("查询、分配 / 命中本轮使用",
+    hit(),allocPool(false),dispatch(),bind("绑定本轮计划，保存加载参数。Scheduler 在本轮有同步 external load 时设置 has_sync_kv_loads。","schedule",1578),
+    data(1,2,"pre_forward() → start_load_kv()","_start_load_kv() 在 target forward 前调用。对于常规 bulk 同步命中，Worker 在当前调用中发 GET。","active",94),
+    data(3,2,"批量 GET → 本地 HBM 目标 blocks","Worker 由 key / address / size 组织批量 GET，直接填充需要加载的 blocks，并记录失败页。","poolW",1662),
+    exec("同一 step 计算未命中后缀","本轮目标前向在同步 GET 路径返回后执行，读取已加载前缀。"),
+    finish()),
+  section("前向后 / 按角色写回",...bulkSave()));
+const bulkAsync = chart("Bulk · 异步加载（load_async=true）",poolLanes,
+  section("Step A / 分配后挂起该请求",
+    hit(),allocPool(true),parked(),dispatch(),
+    zero(),bind("即使本轮没有模型前向，Active 仍绑定 metadata。没有同步 load 时先只保存启动参数。"),
+    asyncLaunch("示例中没有其它同步 load，Active 在收尾时启动。若 batch 同时带有同步 load，则 start_load_kv 在 pre_forward 执行，但异步 Worker 仍只入队。"),
+    data(2,3,"接收队列：批量 GET","PoolWorker 将异步请求入队。接收线程独立处理 GET，目的为分配好的 HBM blocks。","poolW",1581),
+    result(3,2,"GET 完成 / 失败进入接收结果","接收线程只在对应读操作结束后登记请求完成，同时维护失败请求或 invalid block IDs。","poolIO",1236),
+    reportRecv("Worker 收尾轮询接收结果，可能由后续 step 取回。Scheduler 收到完成后才推进同一请求的准入。")),
+  section("后续 step / 请求获准执行后",
+    exec("前缀就绪 → 计算未命中后缀","加载完成和模型执行分属不同的调度阶段。示例假设成功，且取得后续执行预算。"),
+    finish(), ...bulkSave()));
+const layerChart = chart("Layerwise · 在模型层边界 GET / PUT",poolLanes,
+  section("同一模型 step / 绑定时准备逐层计划",
+    hit(true),allocPool(false),dispatch(),
+    bind("Layerwise scheduler 强制 load_async=False。connector 在 bind_connector_metadata() 内调用 prepare_layerwise_step()，整理每层任务，重置或收口上轮状态。","poolConn",418),
+    call(1,2,"start_load_kv()：这一实现直接返回","即使 Active 因同步标志在前向前调用，LayerwiseKVPoolWorker.start_load_kv() 本身也不发 GET。层内 hook 消费绑定时准备的任务。","layersW",618)),
+  section("模型前向 / 以下顺序按层推进",
+    wait(1,2,"Attention 前：wait_for_layer_load(layer)","层入口适时提交本层和可预取层的 load 任务。仅在本层需要读取时等待它自己的完成事件。","layersW",1746),
+    data(3,2,"按层 GET 并标记本层就绪","后端可采用 block-key 或 GVA 数据面，读取线程写入本层目的缓存并通知就绪。下一层可能提前提交。","layersW",1637),
+    exec("执行当前层 Attention","消费已就绪 KV，并为本层新计算的 token 写入 KV。需要时还可以在层入口分派上一阶段可读的任务。"),
+    data(1,2,"层内保存 hook → 录制写入事件","以常规 save_kv_layer 说明：未提前派发且有数据时，记录 event 后提交本层任务。部分路径在 attention window 提前派发，避免重复保存。","layersW",1822),
+    data(2,3,"发送线程按层 PUT","本层可写的数据由发送线程处理，早期派发取决于 cache 布局及数据面。","layersW",1559)),
+  section("最后一层 / 收口",
+    wait(2,3,"末层 drain 逐层保存","默认在最后一层等保存。若打开已有的延迟选项，下一次 prepare_layerwise_step() 先 drain 上轮保存，再重置事件与重用页面。","layersW",1848),
+    finish("finish_forward()：处理可选 draft KV load","当前实现对 DFlash draft KV 有专门的收尾读取。普通逐层 KV 的主加载已在目标模型层里完成。"),
+    call(1,2,"post_forward() / wait_for_save()","Layerwise 的常规层保存由层 hook 收口；全局 wait_for_save() 负责该实现可选的 DFlash draft KV 保存。","poolConn",522),
+    poll("收集本轮状态。若有 GET lease，worker 在相关传输排空后移除 lease。","layersW",623)));
+
+const pool = {
+  "sync":{title:"Bulk · 同步",desc:"AscendStoreConnector，use_layerwise=false、load_async=false。命中前缀在本轮模型前向前批量加载。",handoff:"前缀命中 → 分配 blocks → pre_forward 同步 GET → 同一 step 计算后缀",charts:[bulkSync]},
+  "async":{title:"Bulk · 异步",desc:"AscendStoreConnector，use_layerwise=false、load_async=true。请求先等待远端 KV，接收结果出来后再进入前向。",handoff:"分配 blocks → WAITING_FOR_REMOTE_KVS → GET 入队 → 完成回报 → 后续 step 准入",charts:[bulkAsync]},
+  "compare":{title:"Bulk · 异步 / 非异步对照",desc:"同一个需要外部补齐的请求，用两张流程图对照 GET 的启动点与模型准入。",handoff:"同步：同一 step 的前向前读完 · 异步：先挂起请求，接收完成后再调度",charts:[bulkSync,bulkAsync]},
+  "layers":{title:"Layerwise · 逐层加载与保存",desc:"AscendStoreConnector，use_layerwise=true。调度器准入整轮模型前向，Worker 按模型层等待本层读取完成。",handoff:"bind metadata 准备任务 → 每层按需加载 / 等待 → Attention → 每层按需保存",charts:[layerChart],
+    note:"图以可读写角色为例。只读角色没有 PUT；具体读写 hook 取决于 attention 后端、cache 布局和 layerwise 数据面。"}
+};
+const defaults = {mode:"overview",pd:"pull-v2",role:"p",pool:"sync"};
+const els = Object.fromEntries([...document.querySelectorAll("[id]")].map(el=>[el.id,el]));
+const kindName = {call:"计划 / 调用",data:"提交 / 搬运",wait:"等待 / 准入",result:"结果 / 回收"};
+const poolButtons = {sync:"Bulk · 非异步",async:"Bulk · 异步",compare:"Bulk · 异步 / 非异步对照",layers:"Layerwise"};
+const safeChoice = (value, choices, fallback) => Object.hasOwn(choices,value) ? value : fallback;
+function readState() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const mode = ["overview","pd","pool"].includes(p.get("mode")) ? p.get("mode") : defaults.mode;
+  return {mode,pd:safeChoice(p.get("connector"),pd,defaults.pd),role:["p","d","both"].includes(p.get("view"))?p.get("view"):defaults.role,pool:safeChoice(p.get("variant"),pool,defaults.pool),step:p.get("step")};
+}
+let state=readState();
+if(location.protocol==="file:")els["catalog-link"].href="https://cocobronie2333-dot.github.io/code-explainers/?category=code";
+function syncURL() {
+  const h=new URLSearchParams({mode:state.mode});
+  if(state.mode==="pd"){h.set("connector",state.pd);h.set("view",state.role);}
+  if(state.mode==="pool")h.set("variant",state.pool);
+  if(state.step)h.set("step",state.step);
+  history.replaceState(null,"","#"+h);
+}
+function node(tag, cls, text) {
+  const el=document.createElement(tag);
+  if(cls)el.className=cls;
+  if(text!==undefined)el.textContent=text;
+  return el;
+}
+function setPressed(container, attr, value) {
+  for(const button of container.querySelectorAll("button["+attr+"]")) button.setAttribute("aria-pressed", String(button.getAttribute(attr)===value));
+}
+function sources(key,line) {
+  const [repo,path]=src[key];
+  const [name,revision]=revisions[repo];
+  return {url:"https://github.com/vllm-project/"+name+"/blob/"+revision+"/"+path+"#L"+line,text:path.split("/").at(-1)+":"+line+" ↗"};
+}
+let selection=[];
+function select(key,keyboard=false,fromStep=false) {
+  const entry=selection.find(item=>item.id===key) ?? selection[0];
+  if(!entry)return;
+  state.step=entry.id;
+  for(const {id,button} of selection)button.setAttribute("aria-pressed",String(id===entry.id));
+  const {item,lanes,title,number} = entry;
+  els["detail-meta"].textContent=title+" · 步骤 "+number+" · "+kindName[item.kind];
+  els["detail-title"].textContent=item.label;
+  els["detail-text"].textContent=item.detail;
+  els["detail-route"].textContent=lanes[item.from]+(item.from===item.to?"（内部）":" → "+lanes[item.to]);
+  const source=sources(item.key,item.line);
+  els["detail-source"].href=source.url;
+  els["detail-source"].textContent=source.text;
+  if(fromStep && matchMedia("(max-width: 980px)").matches){
+    els["step-detail"].setAttribute("data-mobile-open","");
+    if(keyboard)els["step-detail"].focus({preventScroll:true});
+  }
+}
+function drawChart(model, chartIndex, multiple) {
+  const {title,lanes,sections}=model;
+  const card=node("section","chart");
+  if(multiple)card.append(node("h3","compare-caption",title));
+  const scroller=node("div","scroll");
+  scroller.tabIndex=0;
+  scroller.setAttribute("role","region");
+  scroller.setAttribute("aria-label",title+"时序图");
+  const board=node("div","board");
+  board.style.setProperty("--lanes",lanes.length);
+  const lives=node("div","lives");
+  lives.setAttribute("aria-hidden","true");
+  const head=node("div","lane-head");
+  for(const lane of lanes){head.append(node("span",null,lane));lives.append(node("i"));}
+  board.append(lives,head);
+  let number=0;
+  for(const group of sections) {
+    const sectionEl=node("section");
+    sectionEl.append(node("h3","stage",group.name));
+    const list=node("ol","step-list");
+    for(const item of group.steps) {
+      number+=1;
+      const key=chartIndex+"-"+number;
+      const low=Math.min(item.from,item.to), high=Math.max(item.from,item.to);
+      const row=node("li");
+      const button=node("button","step");
+      button.type="button";
+      button.dataset.kind=item.kind;
+      button.dataset.dir=item.from===item.to?"self":item.from>item.to?"back":"forward";
+      button.style.setProperty("--start",low+1);
+      button.style.setProperty("--end",high+2);
+      button.style.setProperty("--inset",50/(high-low+1)+"%");
+      button.setAttribute("aria-controls","step-detail");
+      button.setAttribute("aria-label",item.label+"，"+lanes[item.from]+(item.from===item.to?"":"到"+lanes[item.to]));
+      const route=node("span","route");
+      route.setAttribute("aria-hidden","true");
+      button.append(node("span","step-text",item.label),route);
+      button.addEventListener("click",event=>{select(key,event.detail===0,true);syncURL();});
+      selection.push({id:key,button,item,title,lanes,number});
+      row.append(button);
+      list.append(row);
+    }
+    sectionEl.append(list);board.append(sectionEl);
+  }
+  scroller.append(board);
+  card.append(scroller);
+  return card;
+}
+function render(focusChoice=false) {
+  const scene=state.mode==="pd"?pd[state.pd]:state.mode==="pool"?pool[state.pool]:ov;
+  const roleCharts=state.role==="both"?[scene.p,scene.d]:state.role==="p"?[scene.p]:[scene.d];
+  const charts=state.mode==="pd"?roleCharts:scene.charts;
+  setPressed(els.modes,"data-mode",state.mode);
+  els.choicebar.hidden=state.mode==="overview";
+  els.roles.hidden=state.mode!=="pd";
+  setPressed(els.roles,"data-role",state.role);
+  els.choices.replaceChildren();
+  if(state.mode!=="overview"){
+    const options=state.mode==="pd"?Object.entries(pd).map(([key,value])=>[key,value.title]):Object.entries(poolButtons);
+    els["choice-label"].textContent=state.mode==="pd"?"Connector":"模式";
+    for(const [key,name] of options){
+      const button=node("button",null,name);
+      button.type="button";
+      button.dataset.choice=key;
+      button.setAttribute("aria-pressed",String(key===state[state.mode]));
+      button.addEventListener("click",()=>{if(state[state.mode]===key)return;state[state.mode]=key;state.step=null;render(true);syncURL();});
+      els.choices.append(button);
+    }
+    if(focusChoice)els.choices.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  }
+  els["scene-name"].textContent=state.mode==="pd"&&state.role!=="both"?scene.title+" / "+(state.role==="p"?"P":"D"):scene.title;
+  els["scene-description"].textContent=scene.desc;
+  els.handoff.hidden=!scene.handoff;
+  els["handoff-label"].textContent=state.mode==="pd"?"P / D 交接":"加载时序";
+  els["handoff-text"].textContent=scene.handoff??"";
+  els["scene-note"].textContent=scene.note??"";
+  els["scene-note"].hidden=!scene.note;
+  els["step-detail"].removeAttribute("data-mobile-open");
+  selection=[];
+  els.diagrams.replaceChildren(...charts.map((model,index)=>drawChart(model,index,charts.length>1)));
+  select(state.step);
+}
+els.modes.addEventListener("click",event=>{
+  const key=event.target.closest("button[data-mode]")?.dataset.mode;
+  if(key&&state.mode!==key){state.mode=key;state.step=null;render();syncURL();}
+});
+els.roles.addEventListener("click",event=>{
+  const key=event.target.closest("button[data-role]")?.dataset.role;
+  if(key&&state.role!==key){state.role=key;state.step=null;render();syncURL();}
+});
+function closeDetail(){
+  els["step-detail"].removeAttribute("data-mobile-open");
+  selection.find(entry=>entry.id===state.step)?.button.focus({preventScroll:true});
+}
+els["detail-close"].addEventListener("click",closeDetail);
+els["step-detail"].addEventListener("keydown",event=>{if(event.key==="Escape")closeDetail();});
+window.addEventListener("hashchange",()=>{state=readState();render();});
+render();
+</script>
+</body>
+</html>
