@@ -301,6 +301,25 @@
       ],
       "updated": "2026-11-30",
       "source_revisions": {}
+    },
+    {
+      "slug": "hbm-dram-profiling",
+      "category": "performance",
+      "title": "HBM 与 DRAM Profiling 对比",
+      "summary": "GLM-5.3 A3 纯 Prefill 实采对照，包含 HBM / DRAM 启动配置、Batch 与 Step 耗时、EPLB 同步等待，以及四条 PP 泳道的 KV 搬运和 Host 下发差异。",
+      "tags": [
+        "Ascend",
+        "vLLM",
+        "Profiling",
+        "GLM-5.3",
+        "HBM",
+        "DRAM",
+        "PP",
+        "EPLB",
+        "128K"
+      ],
+      "updated": "2026-12-09",
+      "source_revisions": {}
     }
   ],
   "references": [
