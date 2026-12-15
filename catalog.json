@@ -320,6 +320,28 @@
       ],
       "updated": "2026-12-09",
       "source_revisions": {}
+    },
+    {
+      "slug": "layerwise-performance",
+      "category": "performance",
+      "title": "Layerwise · KV 性能分析与流水线仿真",
+      "summary": "逐层查看 Attention、FFN、KV 搬运与等待，调整预取、共享缓冲和并行切分，对照 5 个模型的 22 组 A5 计算实测。",
+      "tags": [
+        "vLLM",
+        "Ascend",
+        "Layerwise",
+        "KV Cache",
+        "Offload",
+        "Profiling",
+        "Prefill",
+        "UB"
+      ],
+      "updated": "2026-12-15",
+      "source_revisions": {
+        "vllm-ascend": "4762554b5138022ed6cc3a61f79703be9d2789a2",
+        "vllm": "62d4bc3",
+        "vllm-ascend-profiling": "d74134525"
+      }
     }
   ],
   "references": [
