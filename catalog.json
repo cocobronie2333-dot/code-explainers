@@ -325,7 +325,7 @@
       "slug": "layerwise-performance",
       "category": "performance",
       "title": "Layerwise · KV 性能分析与流水线仿真",
-      "summary": "逐层查看 Attention、FFN、KV 搬运与等待，调整预取、共享缓冲和并行切分，对照 5 个模型的 22 组 A5 计算实测。",
+      "summary": "回放 GLM-5.3-Flash 在 128K 外部命中场景的 9 个设备窗口，逐层查看计算、HCCL 和 HyBM 交叠，对比 3 组分块压测与 5 个模型的 22 组 A5 计算实测。",
       "tags": [
         "vLLM",
         "Ascend",
@@ -334,13 +334,16 @@
         "Offload",
         "Profiling",
         "Prefill",
-        "UB"
+        "UB",
+        "HCCL",
+        "HyBM"
       ],
       "updated": "2026-12-15",
       "source_revisions": {
         "vllm-ascend": "4762554b5138022ed6cc3a61f79703be9d2789a2",
         "vllm": "62d4bc3",
-        "vllm-ascend-profiling": "d74134525"
+        "vllm-ascend-profiling": "d74134525",
+        "rank0-capture": "13f69fa679a4649fc5e04d7ac70167766b311abb"
       }
     }
   ],
