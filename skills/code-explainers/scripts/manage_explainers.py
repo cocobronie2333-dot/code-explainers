@@ -13,7 +13,7 @@ import urllib.request
 
 REPO = "cocobronie2333-dot/code-explainers"
 SITE = "https://cocobronie2333-dot.github.io/code-explainers/"
-CATEGORIES = {"code": "代码讲解", "performance": "性能优化", "exam": "考试"}
+CATEGORIES = {"code": "代码讲解", "performance": "性能优化", "communication": "通信", "exam": "考试"}
 
 
 def run(args, root):
@@ -92,7 +92,7 @@ def homepage(catalog):
         if category not in CATEGORIES:
             raise ValueError("Unknown page category: " + category)
         label = CATEGORIES[category]
-        read_label = {"performance": "性能分析", "exam": "考试资料"}.get(category, label)
+        read_label = {"performance": "性能分析", "communication": "通信拓扑", "exam": "考试资料"}.get(category, label)
         title, summary = html.escape(item["title"]), html.escape(item["summary"])
         tags = "".join("<span>" + html.escape(tag) + "</span>" for tag in item["tags"])
         search = html.escape(" ".join([label, item["title"], item["summary"], *item["tags"]]).lower(), quote=True)

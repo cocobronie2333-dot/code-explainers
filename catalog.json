@@ -3,7 +3,7 @@
   "items": [
     {
       "slug": "atlas850e-rank-ports",
-      "category": "performance",
+      "category": "communication",
       "title": "Atlas 850E · KV 搬运与 Rank 端口拓扑",
       "summary": "切换 host_shm、device_urma 与跨机 UBoE，在八卡拓扑上查看 GET 和 PUT 的方向、端口映射与双 rank 实测带宽，区分已知布线和待验证的物理路由。",
       "tags": [
@@ -306,7 +306,7 @@
     },
     {
       "slug": "ascend-a3-a5-topologies",
-      "category": "code",
+      "category": "communication",
       "title": "昇腾 A3 与 A5｜硬件互联与推理通信",
       "summary": "交互查看 Atlas A3/A5 的机柜、节点与互联拓扑，演示超平面和参数面数据流，并按场景查看 vLLM-Ascend 推理时传输的张量、KV Cache 和权重。",
       "tags": [
