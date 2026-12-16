@@ -2,6 +2,25 @@
   "version": 1,
   "items": [
     {
+      "slug": "atlas850e-rank-ports",
+      "category": "performance",
+      "title": "Atlas 850E · KV 搬运与 Rank 端口拓扑",
+      "summary": "切换 host_shm、device_urma 与跨机 UBoE，在八卡拓扑上查看 GET 和 PUT 的方向、端口映射与双 rank 实测带宽，区分已知布线和待验证的物理路由。",
+      "tags": [
+        "Ascend",
+        "Atlas 850E",
+        "KV Cache",
+        "MemFabric",
+        "UB",
+        "URMA",
+        "UBoE"
+      ],
+      "updated": "2026-12-16",
+      "source_revisions": {
+        "memfabric_hybrid": "c4e25b5aa27ce6da84d439358714effcef575de8"
+      }
+    },
+    {
       "slug": "kv-cache-pooling",
       "title": "KV Cache 池化与 P/D 分离 · 代码导览",
       "summary": "收纳 PD / 池化配置，用同屏时间线与详情追踪 P/D/两端池化、D 加载来源及异步搬运；可读事件标签、元数据、内存快照和固定版本源码联动。",

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml"><title>Atlas 850E · 从 DRAM 到 HBM 的四层拓扑</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#152f47;font:15px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}main{max-width:1460px;padding:22px 3vw;margin:auto}header,.toolbar,.row,nav{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.row,header,.toolbar{justify-content:space-between}h1{font-size:clamp(21px,2.1vw,31px);margin:0;letter-spacing:-.5px}.meta{font:600 12px/1.6 Consolas,monospace;letter-spacing:1.2px;color:#42607b}button,select{font:inherit;color:inherit;border:1px solid #cedbe7;background:white;padding:7px 13px;border-radius:8px;cursor:pointer}button:hover,select:hover{border-color:#006c77}button[aria-pressed=true]{background:#0c3653;color:white;border-color:#0c3653}button:focus-visible,select:focus-visible{outline:3px solid #28a2ba}button:disabled{opacity:.55;cursor:default}nav{margin:16px 0 12px}.toolbar{padding:10px 14px;border-bottom:1px solid #dde5ef;font-size:14px}select{padding:4px}section{background:#fff;border:1px solid #d6e1e9;border-radius:14px;overflow:hidden;margin:0 0 14px}.scroll{overflow:auto}svg{display:block;width:100%;min-width:970px;font-size:15px}svg text{font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif}#sum{font-weight:bold}#leg{font-size:13px;color:#425f79}#leg b{margin-left:10px}#leg i{font-style:normal;color:#a45314}#desc{background:#f7fafc;border-top:1px solid #d6e1e9;padding:12px 18px;display:grid;grid-template-columns:1fr 1fr;gap:20px}#desc b{display:block;color:#0c605e;margin-bottom:4px}#desc div+div b{color:#99500e}.notes{display:grid;grid-template-columns:1fr 1fr;gap:16px}.notes section{padding:16px 20px}h2{font-size:17px;margin:0 0 9px}p{margin:7px 0}a{color:#175b88}table{width:100%;border-collapse:collapse;font-size:14px;text-align:left}td,th{padding:6px;border-bottom:1px solid #dde7ed}td:nth-child(n+2),th:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}td:nth-child(2){color:#00675c;font-weight:bold}code{font-family:Consolas,monospace;overflow-wrap:anywhere;color:#174f71}footer,.small{font-size:13px;color:#52677d}footer{margin:0 4px 16px}footer a{display:inline-block;margin-right:12px}@media(max-width:850px){#desc,.notes{grid-template-columns:1fr;gap:8px}}@media print{body{background:white}main{padding:0}svg{min-width:0}.scroll{overflow:visible}*{print-color-adjust:exact}}
+</style>
+<main><header><div><div class="meta"><a href="../?category=performance">← 性能优化</a>　 /　 ATLAS 850E　 /　 SERVER 51　 /　 2026.12.16</div><h1>一台服务器上的 KV 搬运路径</h1></div><div id="op"><button data-op="get">GET　加载</button> <button data-op="put">PUT　保存</button></div></header>
+<nav id="modes"><button data-m="shm">① host_shm · 跨 rank</button><button data-m="local">② device_urma · 本 rank</button><button data-m="peer">③ device_urma · 跨 rank</button><button data-m="net">④ UBoE · 跨机 D2D</button></nav>
+<section><div class="toolbar"><div id="sum" aria-live="polite"></div><label id="pick">DRAM 管理者　<select id="owner" aria-label="DRAM 管理者"></select></label>
+<div id="leg"><b style="color:#007965">━━</b> 数据方向　<b style="color:#345ab6">····</b> 提交或映射　<i>┄┄ 具体路由待测</i></div></div>
+<div class="scroll"><svg viewBox="0 0 1240 522" id="fig" role="img" aria-label="服务器 51 的 CPU、主机设备互联、8 个 rank 与出框口"></svg></div>
+<div id="desc"><div id="how"></div><div id="which"></div></div></section>
+<div class="notes"><section><h2>51 双 rank 实测 · 指定 DRAM 归属</h2>
+<table><tr><th>固定 NPU 0，单位 GB/s</th><th>GET</th><th>PUT</th></tr>
+<tr><td>host_shm · R1 管理的 DRAM</td><td>1.35–3.38</td><td>3.60–4.72</td></tr>
+<tr><td>device_urma · R0 管理的 DRAM</td><td>33.47</td><td>33.63</td></tr>
+<tr><td>device_urma · R1 管理的 DRAM</td><td>32.40</td><td>42.93</td></tr></table>
+<p class="small">每批 460 × 256 KiB，预热 5 次，计时 16 次，按中位耗时换算。跨 rank URMA GET 的 16 次耗时为 3.703–3.747 ms，包含完成通知与流同步等待。host_shm 为两轮中位值范围，第一轮校验后清理异常。URMA 测试开启 UBoE，池中 HBM 容量为 0。R2–R7 只展示布线。</p>
+<p><b>为什么不直接标 1/9？</b> 115 MiB 的 GET 用时 3.721 ms。若全部有效字节单向通过唯一一条 200 Gb/s 链路，忽略协议开销也至少需要 4.823 ms。不能据此反推流量一定经过 Mesh。</p></section>
+<section><h2>从软件调用读到硬件端口</h2>
+<p><b>共享映射</b>　<code>mmap(MAP_SHARED)</code> 让两个进程的虚拟地址指向同一组 DRAM 页。这一步不搬 KV。加载到 HBM 时才发生 H2D。</p>
+<p><b>ACL 拷贝</b>　应用把源地址、目标地址和长度交给 CANN。<code>aclrtMemcpyBatch</code> 一次提交多个块。<code>aclrtMemcpyAsync</code> 每次向流提交一块，本实现最后等待整条流。</p>
+<p><b>HCOMM READ</b>　R0 提交对 R1 注册地址的读取，请求与返回的数据方向相反。<code>MF_DEVICE_URMA_ENABLE_UBOE=1</code> 是进程环境变量，在支持的板型上优先选用 UBoE。它没有指定物理口号。</p>
+<p class="small">端口验证需在同一传输窗口比对 CPU UB、Mesh 两端和 1/9 的 TX/RX 字节增量。已有记录缺少这些计数器。图中 CPU 亲和关系不用于推断实际 DRAM 落点。</p></section></div>
+<footer>依据　<a href="https://www.eet-china.com/mp/a521876.html">850E 硬件拓扑</a><a href="https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/user_guide/basic_configuration/hardware_support/">MemFabric 板型支持</a>
+MemFabric Hybrid c4e25b5 · 协议分支按源码标注，未做逐跳抓取。</footer></main>
+<script>
+const $=x=>document.getElementById(x),dark='#12334c',muted='#48637b',green='#007965',blue='#345ab6',amber='#a75412',gray='#aabaC9',F=$('fig');
+let mode='peer',op='get';
+for(let i=1;i<8;i++)$('owner').add(new Option('Rank '+i,i));
+function display(){
+ const get=op==='get',net=mode==='net',peer=mode==='peer',shm=mode==='shm',local=mode==='local',r=local?0:+$('owner').value,port='1/'+(8-r),other=r<=4?port:'1/4',x=i=>242+i*130;
+ const src=net?'52 · NPU 0 HBM':'51 · R'+r+' 管理的 DRAM',dest='51 · R0 HBM';
+ $('sum').textContent=(get?src+'  →  '+dest:dest+'  →  '+src)+'　/　'+(net?'D2D':get?'H2D':'D2H');
+ $('pick').hidden=net||local;
+ document.querySelectorAll('[data-m]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===mode));
+ document.querySelectorAll('[data-op]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.op===op));
+ let a='<defs>'+[green,blue,amber].map((c,i)=>'<marker id="arr'+i+'" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto-start-reverse"><path d="M0 0L7 3.5L0 7Z" fill="'+c+'"/></marker>').join('')+'</defs>';
+ function box(X,Y,w,h,fill,stroke='none',rad=9){a+='<rect x="'+X+'" y="'+Y+'" width="'+w+'" height="'+h+'" fill="'+fill+'" stroke="'+stroke+'" stroke-width="1.4" rx="'+rad+'"/>'}
+ function txt(X,Y,t,s=15,c=dark,b=500,an='middle'){a+='<text x="'+X+'" y="'+Y+'" font-size="'+s+'" fill="'+c+'" font-weight="'+b+'" text-anchor="'+an+'">'+t+'</text>'}
+ function line(d,c=gray,w=2,dash='',arrow=-1,rev=false){a+='<path d="'+d+'" fill="none" stroke="'+c+'" stroke-width="'+w+'" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="'+dash+'" '+(arrow>=0?'marker-'+(rev?'start':'end')+'="url(#arr'+arrow+')"':'')+'/>'}
+ ;[[0,123,'01　主机','CPU 与 DRAM'],[123,82,'02　互联','CPU ↔ NPU'],[205,196,'03　设备','HBM 与机内 Mesh'],[401,121,'04　网络','出框与跨机']].forEach(([y,h,t,l],i)=>{
+ box(0,y,1240,h,i%2?'#f6f9fc':'#fff','none',0);txt(18,y+32,t,17,dark,700,'start');txt(18,y+56,l,13,muted,500,'start')});
+ line('M157 0V522','#d9e1eb',1);
+ for(let i=0;i<2;i++){
+ let X=182+i*520;box(X,10,500,36,'#eef3fa','#d1ddeb');txt(X+250,34,'CPU '+(1-i)+'　·　NPU '+(i?'4–7':'0–3')+' 亲和　·　逻辑核 '+(i?'96–191':'288–383'),15,dark,600)}
+ box(182,58,1020,51,net?'#f5f7f9':'#e6f6f2',net?gray:'#96cfc1');
+ txt(202,80,net?'主机 DRAM 不参与本例的 KV 存储':'DRAM 池　·　R'+r+' 管理的 KV 块',16,net?muted:green,700,'start');
+ txt(202,99,'管理者由地址归属决定，实际 NUMA 节点未知',13,muted,400,'start');
+ txt(1184,89,net?'两端都是 NPU HBM':shm?'R0 与 R'+r+' 映射相同物理页':local?'R0 注册自己的 DRAM':'R0 导入 R'+r+' 的注册内存信息',15,net?muted:blue,600,'end');
+ for(let i=0;i<8;i++)line('M'+x(i)+' 109V220','#c7d4e2',1.6);
+ box(460,139,715,51,'#f6f9fc','#d3dfe9');
+ txt(478,160,net?'本例从 NPU HBM 发出或接收，不需要从 DRAM 加载':peer?'DRAM 侧涉及 CPU–NPU UB。实际入口和后续路由没有端口计数器佐证。':'主机数据经 CPU–NPU UB 访问 HBM。图示接口类别，未测物理口号。',15,peer?amber:dark,600,'start');
+ txt(478,181,'灰线表示 CPU–NPU 关联，不能从亲和性推断 KV 落在哪颗 CPU 的内存上。',13,muted,400,'start');
+ if(!net){
+ if(peer){
+ line('M242 109V139 M242 189V219',amber,3,'7 6',2,!get);box(184,139,248,50,'#fff3e5');txt(308,159,'HCOMM · '+(get?'READ':'WRITE'),14,blue,700);txt(308,179,'端点间实际路由待测',13,amber,600);
+ }else{
+ line('M242 109V219',green,4,'',0,!get);
+ line('M210 218V111',blue,2,'2 6',1);
+ box(257,142,181,40,'#e9f7f2');txt(347,166,shm?'ACL · Batch':'ACL · Async + 同步',14,green,700)}
+ }
+
+ if(peer){
+ line('M273 219V206H'+x(r)+'V218',blue,1.8,'2 5',1);
+ }
+ for(let i=0;i<8;i++){
+ let X=x(i),active=i===0,o=i===r&&!net&&!local,col=active?green:o?blue:muted;
+ box(X-57,220,114,76,active?'#e4f6f1':o?'#eef2ff':'#f4f7fa',active||o?col:'#d4dfe9');
+ txt(X,241,'R'+i+' · NPU '+i,15,col,700);txt(X,264,active?('HBM '+(get?'接收':'发送')):o?(peer?'注册端点':'共享映射'):'HBM',14,col,600);
+ txt(X,284,i===0?'Mesh 端口 →':'R0 口 1/'+(8-i),12,muted);
+ }
+ for(let i=7;i>=1;i--){
+ const y=304+i*4.5;
+ line('M'+x(0)+' 296V'+y+'H'+x(i)+'V296','#b7c9d7',1.25)}
+ if(peer||shm){
+ const y=304+r*4.5;
+ if(peer)line('M242 296V'+y+'H'+x(r)+'V296',amber,2.8,'5 6');
+ box(301,348,885,40,peer?'#fff3e5':'#edf4fa');
+ txt(744,373,'R0 '+port+'  ↔  R'+r+' '+other+'　·　'+(peer?'Mesh 直连口已知，是否承载本次 READ / WRITE 尚未确认':'这是两张卡的 Mesh 直连口。共享映射不要求通过它传输 KV。'),15,peer?amber:muted,600);
+ }else{txt(748,373,'仅展开 R0 到其余 7 张卡的 Mesh 布线。当前示例无需对端 rank 的 HBM 中转。',15,muted,500)}
+ if(net)line('M199 296V431',green,4,'',0,get);
+ box(182,432,246,62,net?'#e3f5ef':'#eff3f8',net?green:'#c8d5e0');txt(305,456,'51 · NPU 0　1/9 ↑',16,net?green:dark,700);txt(305,478,'以太网　200 Gb/s',14,muted);
+ box(687,432,226,62,net?'#e3f5ef':'#eff3f8',net?green:'#c8d5e0');txt(800,456,'52 · NPU 0　1/9 ↑',16,net?green:dark,700);txt(800,478,'对端服务器 HBM',14,muted);
+ line('M431 464H684',net?green:gray,net?4:1.8,net?'':'6 6',net?0:-1,get);
+ txt(557,450,net?'跨机 D2D · UBoE':peer?'未证实同机流量经过 1/9':'跨机链路仅作参考',14,peer?amber:net?green:muted,600);
+ txt(557,488,net?(get?'52 → 51':'51 → 52'):'独立跨机测试',13,muted);
+ box(934,421,271,82,'#fff3f2','#edcfcb');txt(1069,445,'出框 UB　0/1–0/8',16,'#943c37',700);
+ txt(1069,466,'原拓扑记录全部 DOWN',14,'#943c37');txt(1069,487,'以太网 1/8 也为 DOWN',13,muted);
+ F.innerHTML=a;
+ const how={shm:'R0 进程把 R'+r+' 的共享 DRAM 页映射到自己的地址空间，再由本地 ACL 批量拷贝。R'+r+' 无需用自己的 HBM 收发这批数据。',local:'R0 访问自己注册的 DRAM。逐块 aclrtMemcpyAsync 后等待流完成，失败时可回退批量拷贝。此分支不提交对端 URMA 请求。',peer:'R0 经 HCOMM 向 R'+r+' 的注册内存提交 '+(get?'READ，KV 从 DRAM 返回 R0 HBM。':'WRITE，KV 从 R0 HBM 写入 DRAM。')+'没有显式 R'+r+' HBM 暂存步骤。',net:'跨机示例沿用原拓扑的 UBoE 链路。两台机器上的 NPU 各以 HBM 为端点，方向跟随 GET / PUT 切换。'};
+ const wh={shm:'跨进程共享由操作系统完成。数据经主机与设备之间的 UB 互联，未确定具体 CPU 侧端口。',local:'与 host_shm 共享同一类主机与设备互联。不同的内存注册和调用方式不必对应不同的物理线缆。',peer:'图中虚线标出未决区域。CPU UB 接入、Mesh 和以太网是不同位置，不能把它们串成已确认的逐跳路线。'+(r===1?'':'此组合没有实测带宽。'),net:'1/9 在原跨机测试中连通。此处的跨机记录无法证明同机 URMA READ 也会从 1/9 出口发包。'};
+ $('how').innerHTML='<b>调用过程</b>'+how[mode];$('which').innerHTML='<b>端口判断</b>'+wh[mode];
+}
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{mode=b.dataset.m;display()});
+document.querySelectorAll('[data-op]').forEach(b=>b.onclick=()=>{op=b.dataset.op;display()});
+$('owner').onchange=display;display();
+</script></html>
