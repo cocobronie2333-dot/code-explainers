@@ -38,7 +38,7 @@ details{margin:13px 0;background:#fff;border:1px solid var(--line);border-radius
 <body>
 <nav data-explainer-home aria-label="返回目录" style="max-width:1556px;margin:16px auto;padding:0 28px;font:13px/1.6 system-ui"><a href="../?category=code" style="color:inherit">← 代码讲解目录</a></nav><div class="mast"><div class="wrap bar"><div class="logo" aria-hidden="true"><i></i><i></i><i></i></div><b>vLLM-Ascend / KV Cache</b><span>2026.12.17　·　Qwen3.8</span><button onclick="window.print()">打印 / PDF</button></div></div>
 <div class="wrap layout"><aside><div class="label">阅读目录</div><nav aria-label="文档章节">
-<a href="#answer"><b>01</b>命中如何认定</a><a href="#hit-rules"><b>01B</b>HBM 与池化命中</a><a href="#align"><b>02</b>GDN 保存频率</a><a href="#store"><b>03</b>两级缓存写入</a><a href="#block"><b>04</b>896 与 128</a><a href="#dcp"><b>04B</b>DCP 命中率计算器</a><a href="#mtp"><b>05</b>MTP 与前瞻哈希</a><a href="#ais"><b>06</b>两次压测复盘</a><a href="#check"><b>07</b>验证方案与源码</a></nav>
+<a href="#answer"><b>01</b>命中如何认定</a><a href="#hit-rules"><b>01B</b>何时需要池化</a><a href="#align"><b>02</b>GDN 保存频率</a><a href="#store"><b>03</b>两级缓存写入</a><a href="#block"><b>04</b>896 与 128</a><a href="#dcp"><b>04B</b>DCP 命中率计算器</a><a href="#mtp"><b>05</b>MTP 与前瞻哈希</a><a href="#ais"><b>06</b>两次压测复盘</a><a href="#check"><b>07</b>验证方案与源码</a></nav>
 <div class="side"><span class="badge">日志确认</span>来自截图的计数或直接计算<span class="badge logic">源码确认</span>适用于标注的代码版本<span class="badge maybe">待验证</span>需要现场逐请求证据<span class="badge demo">示例</span>用于解释机制，非现场还原</div></aside>
 <main><header><div class="eyebrow">推理性能分析　/　混合注意力模型</div>
 <h1>Qwen3.8 前缀缓存命中分析</h1>
@@ -72,24 +72,28 @@ details{margin:13px 0;background:#fff;border:1px solid var(--line);border-radius
 <div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/sched/scheduler.py#L1134-L1146">vllm/v1/core/sched/scheduler.py · L1134–1146 ↗</a></div><pre class="src"><span><i>1134</i># Get externally-cached tokens if using a KVConnector.</span><span><i>1135</i>if self.connector is not None:</span><span><i>1136</i>    # Present a block-aligned local hit to the connector so</span><span><i>1137</i>    # a strictly longer remote hit can supersede a local</span><span><i>1138</i>    # sub-block tail without racing its copy-on-write.</span><span><i>1139</i>    partial_tail = num_new_local_computed_tokens % self.block_size</span><span><i>1140</i>    block_aligned_local = (</span><span><i>1141</i>        num_new_local_computed_tokens - partial_tail</span><span><i>1142</i>    )</span><span><i>1143</i>    ext_tokens, load_kv_async = (</span><span><i>1144</i>        self.connector.get_num_new_matched_tokens(</span><span><i>1145</i>            request, block_aligned_local</span><span><i>1146</i>        )</span></pre>
 <div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/sched/scheduler.py#L1173-L1192">vllm/v1/core/sched/scheduler.py · L1173–1192 ↗</a></div><pre class="src"><span><i>1173</i>    # Remote strictly exceeds the full local hit: drop the</span><span><i>1174</i>    # sub-block tail so no CoW is needed, and let the load</span><span><i>1175</i>    # cover it. Trim the partial block out of the local</span><span><i>1176</i>    # computed blocks so it is not adopted from the cache.</span><span><i>1177</i>    new_computed_blocks = (</span><span><i>1178</i>        self.kv_cache_manager.truncate_computed_blocks(</span><span><i>1179</i>            new_computed_blocks, block_aligned_local</span><span><i>1180</i>        )</span><span><i>1181</i>    )</span><span><i>1182</i>    num_new_local_computed_tokens = block_aligned_local</span><span><i>1183</i>    num_external_computed_tokens = ext_tokens</span><span><i>1184</i>elif partial_tail:</span><span><i>1185</i>    # Remote does not exceed the full local hit: keep the</span><span><i>1186</i>    # local sub-block tail and load nothing external.</span><span><i>1187</i>    num_external_computed_tokens = 0</span><span><i>1188</i>    # Nothing to load remotely -&gt; not an async-load step;</span><span><i>1189</i>    # clearing avoids the `load_kv_async` assert below.</span><span><i>1190</i>    load_kv_async = False</span><span><i>1191</i>else:</span><span><i>1192</i>    num_external_computed_tokens = ext_tokens</span></pre></div></details>
 </section>
-<section id="hit-rules"><div class="eyebrow">01B　/　两级查询与计数</div><h2>HBM 命中和池化命中，规则差在哪？</h2>
-<p><span class="badge logic">源码确认</span><strong>HBM 先确定本地能从哪里继续，池化再判断能否从更远的位置继续。</strong> 两级沿用同一请求的 <code>block_hashes</code>，都要求在同一边界恢复所需状态。区别在于能看到哪些块、从哪里开始查，以及多少 token 归入各自的命中计数。</p>
-<div class="table"><table class="rules"><thead><tr><th>判断步骤</th><th class="h">① 本地 HBM</th><th class="e">② AscendStore 池化</th></tr></thead><tbody>
-<tr><td>查什么</td><td>在当前 DP 的 BlockPool 按组查哈希。需要有效的本地块，HBM 剩余容量不参与键匹配。</td><td>接收本地已认可的前缀，对其后的候选块按组生成存储键。键还区分模型、组与分片等信息。只在共享命名空间且键匹配时才可能跨 DP 复用。</td></tr>
-<tr><td>查多远</td><td>一般最多复用请求长度减 1，留出最后一个 token 计算 logits。还受可用哈希数、请求限制和对齐约束。</td><td>整块路径先按提示词长度、前瞻量和传输粒度确定上限。本地已覆盖上限时可直接跳过查询。实际探测范围还受各组查询掩码限制。</td></tr>
-<tr><td>如何算齐</td><td>Attention 要从头连续命中，GDN 要在恢复点有完整快照。超过共同边界的单组命中暂不计入。</td><td>把本地认可范围内的完整块视作可用，再与池内各组结果合并求共同边界。当前路径不会把本地落在共同边界之外的零散 KV 自动拼给池内 GDN。</td></tr>
-<tr><td>MTP 保护</td><td>有前瞻时由块键校验后继。无前瞻且开启退块时，受影响的组在匹配中保守缩短，再做 Hybrid 对齐。</td><td>前瞻键不匹配时，同一份旧缓存也不能命中。旧版整块路径对当前 prompt 最后一块另有保护，详见<a href="#mtp">第 05 节</a>。</td></tr>
-<tr><td>记多少</td><td>记调度器最终采纳的本地长度 H。分母是本次参与查询的输入 token 数 N。</td><td>联合可恢复长度记作 T，只记新增 E。常规整块路径 E = max(0, T − H)，外部查询分母为 N − H。它是 token 统计，不能据此推算存储 RPC 次数或实际传输字节数。</td></tr>
+<section id="hit-rules"><div class="eyebrow">01B　/　外部命中的来源</div><h2>HBM 放得下，什么情况下还要从池里读？</h2>
+<p><strong>先看谁写过这段缓存，再看当前 DP 还能用到哪里。</strong> 例如，DP0 已把公共前缀写入共享池，下一条请求却落到从未见过这段前缀的 DP1。即使 DP1 的 HBM 有足够空位，里面仍没有这些 KV。只要池内各组状态齐全，DP1 就能从池里读回。</p>
+<p class="note"><strong>本次配置的判断</strong>　DP=2、TP=2，已开启前缀缓存，MTP 投机宽度为 3，使用 Memcache、<code>kv_both</code> 和 <code>use_layerwise=false</code>。按这套默认配置，先查跨 DP 写入、历史副本和本地缓存失效。<strong>不应把外部命中归因于 MTP 固定退块，也不能由 GDN 缺失推断外部存得更密。</strong></p>
+<h3>七种解释，哪些适用于当前配置？</h3>
+<div class="table"><table class="rules"><thead><tr><th>场景</th><th>HBM 为什么没命中</th><th>池化能否补回</th></tr></thead><tbody>
+<tr><td>跨 DP 复用</td><td>预热和正式请求落在不同 DP，本地块表各自独立。</td><td><span class="badge logic">可以</span>另一 DP 已写入相同前缀。双方必须共用存储命名空间、键一致且所有必要分片可读。</td></tr>
+<tr><td>块被回收</td><td>历史块已被复用，旧哈希索引失效。只释放请求引用并不等于驱逐。</td><td><span class="badge logic">可以</span>驱逐前已成功写入的池内副本仍可用。当前 HBM 有空位，不能证明过去没回收过。</td></tr>
+<tr><td>重启或本地重置</td><td>引擎重建了本地缓存，或只重置了本地索引。</td><td><span class="badge logic">有条件</span>外部服务保留了兼容的旧键和数据。<a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/sched/scheduler.py#L3271-L3304">调度器重置接口</a>默认 <code>reset_connector=False</code>。</td></tr>
+<tr><td>Attention 中间缺块</td><td>如 B7 缺失，即使 B8 在本地，也只能连续匹配到 B6。这个缺口可能由回收造成。</td><td><span class="badge logic">有条件</span>从本地共同边界向后，池里必须能补齐连续 KV 及目标位置所需的状态。单有 B8 不够。</td></tr>
+<tr><td>GDN 快照缺失</td><td>本地 Attention 到 B8，GDN 只能恢复到 B6，因此本地只记 B6。</td><td><span class="badge maybe">需查来源</span>必须有人写过 B8 快照，且池内 B7、B8 的必要 KV 可读。若所有生产者都没生成 B8 快照，两级都不能从 B8 继续。</td></tr>
+<tr><td>MTP 固定退块</td><td>按当前非逐层 Memcache 默认配置，前瞻哈希生效后，调度器关闭固定退块。</td><td><span class="badge demo">默认排除</span>后继 token 不同时，两级使用的同一份旧键都会失配。池化不能绕过<a href="#mtp">前瞻校验</a>。</td></tr>
+<tr><td>关闭本地缓存</td><td>启动命令明确包含 <code>--enable-prefix-caching</code>。</td><td><span class="badge demo">配置不符</span>不能用关闭本地缓存解释这轮外部命中。</td></tr>
 </tbody></table></div>
-<figure id="read-trace"><figcaption><em>图 01B</em>从本地 B6 出发，读懂一条池化日志</figcaption>
-<p class="small">按图 01 的条件，N = 8,245，块长 896。固定本地 Attention 到 B8、GDN 只到 B6。切换池内的内容，观察哪一步限制了复用。</p>
-<div class="ctrl" id="poolChoice" role="group" aria-label="选择池内可用内容"><button data-pool="complete" aria-pressed="true">后缀和快照齐全</button><button data-pool="state" aria-pressed="false">只有 B8 快照</button><button data-pool="gap" aria-pressed="false">缺 B7 的 KV</button><button data-pool="kv" aria-pressed="false">只有连续 KV</button></div>
-<div class="trace"><div><small>本地接受 H</small><b>5,376</b>B1 至 B6</div><div><small>联合恢复 T</small><b id="unionVal"></b><span id="unionEnd"></span></div><div><small>池化新增 E</small><b id="deltaVal"></b><span id="deltaRange"></span></div></div>
-<pre id="logDemo" aria-label="模拟池化日志"></pre><p id="readWhy" class="answer" aria-live="polite"></p><p id="readRate" class="foot"></p>
-<p class="foot">教学示例，按整块、无额外裁剪、加载成功计算。没有扩展时，T 用本地已覆盖的下界表示。真实请求若提前返回，可能没有这条日志。查询命中后仍可能出现 GET 失败，应结合加载结果确认。</p></figure>
-<h3>有半块本地命中时，谁优先？</h3>
-<p>启用细粒度匹配时，Core 先将本地长度向下对齐到调度块，把对齐位置传给 Connector。只有远端能<strong>严格超过</strong>原本的本地末尾，才舍弃本地零头，改从对齐点加载。否则保留本地结果，外部计零。以下用假设的粒度说明分支。</p>
-<p class="note"><span class="badge demo">示例</span>假设调度块 896、可匹配单位 128，本地已到 5,504 = 5,376 + 128。池化从 5,376 起只能补 128 时，保留本地 5,504。若能补 256，则本地记 5,376、池化记 256，联合到 5,632。此时比原本地结果只多覆盖 128。这个例子不代表现场启用了 128 粒度。</p>
+<figure id="read-trace"><figcaption><em>图 01B</em>同一个前缀，换一个缓存来源会怎样？</figcaption>
+<p class="small">示例 · 8,245 个输入 token，块长 896，最多复用到 B8。假设整块匹配、前瞻校验通过、没有额外裁剪。切换场景看外部实际增加了多少。</p>
+<div class="ctrl" id="poolChoice" role="group" aria-label="选择缓存来源"><button data-pool="cross" aria-pressed="true">换到未预热的 DP</button><button data-pool="local" aria-pressed="false">仍在原 DP</button><button data-pool="gap" aria-pressed="false">本地缺 B7</button><button data-pool="snapshot" aria-pressed="false">本地缺 B8 快照</button><button data-pool="missing" aria-pressed="false">两边都缺快照</button></div>
+<div class="trace"><div><small>本地接受 H</small><b id="localVal"></b><span id="localEnd"></span></div><div><small>联合恢复 T</small><b id="unionVal"></b><span id="unionEnd"></span></div><div><small>池化新增 E</small><b id="deltaVal"></b><span id="deltaRange"></span></div></div>
+<p id="readWhy" class="answer" aria-live="polite"></p><p id="readRate" class="foot"></p>
+<p class="foot">只计超出本地前缀的部分。整块路径下，联合恢复到 7,168、本地已接受 5,376，外部只新增 1,792。池中有相同副本但没有扩大覆盖时，外部新增为 0。</p></figure>
+<h3>这能解释日志中的 4,608 个 token 吗？</h3>
+<p><span class="badge">日志确认</span><a href="#batch-a">14:39 批次</a>的查询和命中计数都集中在 DP0，DP1 读数为 0。没有证据表明这轮是 DP1 预热、DP0 取回。计数器也没有记录池里旧数据的写入者，因此无法排除历史副本。</p>
+<p class="warn"><span class="badge maybe">待验证</span>若两级起初都为空，只有同一 DP 写入和读取，本地有效块及快照始终保留，两级使用相同键、恢复边界和读取限制，预期外部新增为 0。若仍出现增量，应对照<a href="#check">同一请求的分组日志</a>，找出本地在哪个位置停止，以及池内哪个生产者写入了能越过该位置的状态。</p>
 <details class="source"><summary>源码　从本地查找到池化增量与指标分母</summary><div class="inside"><div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/request.py#L352-L356">vllm/v1/request.py · L352–356</a></div><pre class="src"><span><i>352</i>    def get_max_cache_hit_length(self, bound: int | None = None) -&gt; int:</span><span><i>353</i>        """Longest prefix cache hit allowed, optionally tightened by bound."""</span><span><i>354</i>        # The last token is always recomputed to produce logits.</span><span><i>355</i>        limits = (self.num_tokens - 1, self.prefix_cache_hit_limit, bound)</span><span><i>356</i>        return min(limit for limit in limits if limit is not None)</span></pre>
 <div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/sched/scheduler.py#L1134-L1147">vllm/v1/core/sched/scheduler.py · L1134–1147</a></div><pre class="src"><span><i>1134</i>                    # Get externally-cached tokens if using a KVConnector.</span><span><i>1135</i>                    if self.connector is not None:</span><span><i>1136</i>                        # Present a block-aligned local hit to the connector so</span><span><i>1137</i>                        # a strictly longer remote hit can supersede a local</span><span><i>1138</i>                        # sub-block tail without racing its copy-on-write.</span><span><i>1139</i>                        partial_tail = num_new_local_computed_tokens % self.block_size</span><span><i>1140</i>                        block_aligned_local = (</span><span><i>1141</i>                            num_new_local_computed_tokens - partial_tail</span><span><i>1142</i>                        )</span><span><i>1143</i>                        ext_tokens, load_kv_async = (</span><span><i>1144</i>                            self.connector.get_num_new_matched_tokens(</span><span><i>1145</i>                                request, block_aligned_local</span><span><i>1146</i>                            )</span><span><i>1147</i>                        )</span></pre>
 <div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/sched/scheduler.py#L1172-L1188">vllm/v1/core/sched/scheduler.py · L1172–1188</a></div><pre class="src"><span><i>1172</i>                        if partial_tail and ext_tokens &gt; partial_tail:</span><span><i>1173</i>                            # Remote strictly exceeds the full local hit: drop the</span><span><i>1174</i>                            # sub-block tail so no CoW is needed, and let the load</span><span><i>1175</i>                            # cover it. Trim the partial block out of the local</span><span><i>1176</i>                            # computed blocks so it is not adopted from the cache.</span><span><i>1177</i>                            new_computed_blocks = (</span><span><i>1178</i>                                self.kv_cache_manager.truncate_computed_blocks(</span><span><i>1179</i>                                    new_computed_blocks, block_aligned_local</span><span><i>1180</i>                                )</span><span><i>1181</i>                            )</span><span><i>1182</i>                            num_new_local_computed_tokens = block_aligned_local</span><span><i>1183</i>                            num_external_computed_tokens = ext_tokens</span><span><i>1184</i>                        elif partial_tail:</span><span><i>1185</i>                            # Remote does not exceed the full local hit: keep the</span><span><i>1186</i>                            # local sub-block tail and load nothing external.</span><span><i>1187</i>                            num_external_computed_tokens = 0</span><span><i>1188</i>                            # Nothing to load remotely -&gt; not an async-load step;</span></pre>
@@ -148,11 +152,9 @@ details{margin:13px 0;background:#fff;border:1px solid var(--line);border-radius
 <tr><td>共享分叉</td><td>本地可将本请求检测到的分叉位置加入候选</td><td>位置掩码按提示词重放边界和周期计算，无法仅靠提示词长度知道全部分叉点。精确交接可携带实际保留的分叉快照</td></tr>
 <tr><td>生命周期</td><td>受当前 DP 的块引用、哈希索引和驱逐影响</td><td>副本写成后由存储后端管理，保留和淘汰时间可以不同。外部也可能比本地更早丢失</td></tr>
 </tbody></table></div>
-<h3>哪些情形能解释“本地没有、外部有”？</h3>
-<ol><li><strong>另一 DP 保存过。</strong> 当前 DP 未预热，另一个 DP 可能已写入相同前缀。源码中的常规键前缀包括模型、DCP、TP/头分片、PP、组和缓存角色等，没有显式 DP 字段。还必须确认两端共用存储命名空间、哈希一致且所需分片均可读。</li>
-<li><strong>同一 DP 以前有过。</strong> 快照已成功写入池，之后本地索引丢失、块被复用或实例重启，而外部副本仍可读。仅有引用释放，不能证明本地已经失效。</li>
-<li><strong>请求边界不同。</strong> 某个较短请求曾在目标位置结束预填充并发布状态；当前长请求可能跨过这一位置。要出现外部独有，还需同时满足当前 DP 没有相同本地快照。</li></ol>
-<p class="warn"><span class="badge maybe">待验证</span>以上都属于机制上可行的情形。若只在同一 DP 冷启动、单次生产、本地未驱逐且外部池也为空，不能用“外部保存得更密”解释额外命中。必须找到同一哈希、同一组、同一边界的写入和读取记录。</p>
+<h3>如何证明池里的快照从哪里来？</h3>
+<p>精确交接只提交本地已登记的有效状态。按块表保存也要检查保留掩码和槽位。查询会探测更多位置，因为其他请求可能在不同边界留下快照。<strong>查询范围更宽，不代表同一次计算会向池里多保存快照。</strong></p>
+<p>以 <a href="#read-trace">B8 的例子</a>为例，先在生产者一侧找到 B8 对应组、分片和哈希的成功 PUT，再确认当前 DP 没有可用的 B8 本地索引，最后核对后缀 KV 与快照的 GET。若只有本地 GDN 缺失的记录，只能解释本地为何停在 B6。</p>
 <details class="source"><summary>源码　精确交接：MambaManager → Scheduler → BoundaryPut → Memcache</summary><div class="inside"><div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/single_type_kv_cache_manager.py#L2006-L2028">vllm/v1/core/single_type_kv_cache_manager.py · L2006–2028 ↗</a></div><pre class="src"><span><i>2006</i>blocks = self.req_to_blocks[request.request_id]</span><span><i>2007</i>for idx in range(num_cached_blocks_before, num_cached_blocks_after):</span><span><i>2008</i>    block = blocks[idx]</span><span><i>2009</i>    # Skip null blocks (align-mode skipped states) and blocks that</span><span><i>2010</i>    # were not cached this step — with sparse retention</span><span><i>2011</i>    # (reachable_block_mask) the intermediate state snapshots carry</span><span><i>2012</i>    # no hash and must not be recorded as cached-this-step.</span><span><i>2013</i>    if block.is_null or block.block_hash is None:</span><span><i>2014</i>        continue</span><span><i>2015</i>    self.cached_blocks_this_step.add(block.block_hash)</span><span><i>2016</i>    if self.mamba_cache_mode == "align":</span><span><i>2017</i>        assert block.block_hash_num_tokens is not None</span><span><i>2018</i>        # Offer every retained boundary with its exact block.</span><span><i>2019</i>        # The connector filters against its save window, which may</span><span><i>2020</i>        # extend past the original prompt during resumed prefill.</span><span><i>2021</i>        self._pending_boundary_state_offloads.append(</span><span><i>2022</i>            (</span><span><i>2023</i>                request.request_id,</span><span><i>2024</i>                self.kv_cache_group_id,</span><span><i>2025</i>                block,</span><span><i>2026</i>                block.block_hash_num_tokens,</span><span><i>2027</i>            )</span><span><i>2028</i>        )</span></pre>
 <div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/kv_cache_manager.py#L896-L908">vllm/v1/core/kv_cache_manager.py · L896–908 ↗</a></div><pre class="src"><span><i>896</i>def take_boundary_state_offloads(</span><span><i>897</i>    self,</span><span><i>898</i>) -&gt; dict[str, list[tuple[int, int, int]]]:</span><span><i>899</i>    """Drain this step's boundary-state hand-offs for a KV connector.</span><span><i>900</i></span><span><i>901</i>    Returns `{request_id: [(group_id, block_id, boundary_tokens), ...]}`</span><span><i>902</i>    for mamba "align" boundary states: the</span><span><i>903</i>    request's committed boundary-state snapshots and, on a sub-block partial</span><span><i>904</i>    hit, the CoW copy of its last-prompt-boundary state. Only mamba "align"</span><span><i>905</i>    groups contribute; empty otherwise. A connector reads the referenced</span><span><i>906</i>    blocks — never resolving them positionally — and offloads them so a</span><span><i>907</i>    later request can hit that prefix.</span><span><i>908</i>    """</span></pre>
 <div class="ref"><a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/sched/scheduler.py#L1700-L1703">vllm/v1/core/sched/scheduler.py · L1700–1703 ↗</a></div><pre class="src"><span><i>1700</i>boundary_state_offloads = self.kv_cache_manager.take_boundary_state_offloads()</span><span><i>1701</i></span><span><i>1702</i>kv_connector_block_state = None</span><span><i>1703</i>if self.connector is not None:</span></pre>
@@ -253,7 +255,7 @@ details{margin:13px 0;background:#fff;border:1px solid var(--line);border-radius
 <div class="ref"><a href="https://github.com/vllm-project/vllm-ascend/blob/d260e82cbe1d47884eb49b874a2efb37eafb7db8/vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_worker.py#L263-L271">vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_worker.py · L263–271</a></div><pre class="src"><span><i>263</i></span><span><i>264</i>        logger.info(</span><span><i>265</i>            "use_hybrid: %s, use_mamba: %s, num_kv_cache_groups: %s, hash_block_size: %s, lcm_block_size: %s",</span><span><i>266</i>            self.use_hybrid,</span><span><i>267</i>            self.use_mamba,</span><span><i>268</i>            self.num_kv_cache_groups,</span><span><i>269</i>            self.hash_block_size,</span><span><i>270</i>            self.lcm_block_size,</span><span><i>271</i>        )</span></pre></div></details>
 </section>
 <section id="mtp"><div class="eyebrow">05　/　前瞻依赖与精度</div><h2>本地为 MTP 退块，外部能补回来吗？</h2>
-<p><span class="badge logic">源码确认</span>如果两级都用前瞻哈希，第一个后继 token 不同会使两边的旧键同时失配。此时本地没有执行固定退块，池里也不能用同一份旧缓存绕过校验。若使用旧版普通哈希，则要分别检查本地退块和外部末块裁剪的条件。</p>
+<p><span class="badge logic">按当前配置推导</span><strong>这里默认没有一个因 MTP 固定退掉、再由外部补回的块。</strong> <code>qwen3_5_mtp</code> 会归入 <code>mtp</code>。截图中的非逐层 Memcache 支持前瞻哈希，默认没有禁用该功能。当前瞻量 L &gt; 0，调度器关闭固定退块。后继 token 不同时，两级都无法用同一份旧键命中。现场可用 <code>num_hash_lookahead_tokens</code> 和 <code>use_eagle_block_drop</code> 核实。</p>
 <h3 id="lookahead">前瞻哈希到底看了什么？</h3>
 <p><strong>给一块 KV 生成查找键时，把块后已经确定的 L 个 token ID 也放进哈希输入。</strong> 这是在检查两次请求能否安全复用同一块。后继来自请求中已有的 token 序列，无需预测未来的回答。若后继还没凑齐，引擎暂时不生成这块的键。</p>
 <p>以单模块 MTP 为例，主模型在位置 4,480 的隐藏状态取决于前 4,480 个 token。草稿模型在同一位置还会用到第 4,481 个 token 的 embedding。假设旧请求下一 token 的 ID 是 17，新请求是 93。即使主模型这段历史相同，草稿模型保存的末位 KV 也可能不同。把 17 和 93 纳入键比较，就能在取缓存前区分这两次计算。</p>
@@ -287,13 +289,13 @@ details{margin:13px 0;background:#fff;border:1px solid var(--line);border-radius
 <div class="ref"><a href="https://github.com/vllm-project/vllm-ascend/blob/d260e82cbe1d47884eb49b874a2efb37eafb7db8/vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_scheduler.py#L110-L119">vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_scheduler.py · L110–119</a></div><pre class="src"><span><i>110</i>        speculative_config = getattr(vllm_config, "speculative_config", None)</span><span><i>111</i>        self.num_hash_lookahead_tokens = vllm_config.num_hash_lookahead_tokens</span><span><i>112</i>        self.use_eagle = False</span><span><i>113</i>        self.use_eagle_block_drop = False</span><span><i>114</i>        if vllm_version_is("0.34.0"):</span><span><i>115</i>            use_eagle_fn = getattr(speculative_config, "use_eagle", None)</span><span><i>116</i>            self.use_eagle = use_eagle_fn() is True if callable(use_eagle_fn) else False</span><span><i>117</i>            use_eagle_block_drop_fn = getattr(speculative_config, "use_eagle_block_drop", None)</span><span><i>118</i>            self.use_eagle_block_drop = (</span><span><i>119</i>                use_eagle_block_drop_fn() is True if callable(use_eagle_block_drop_fn) else False</span></pre></div></details>
 <h3>从块键匹配到两级实际复用</h3>
 <figure><figcaption><em>图 05B</em>同一份旧缓存，在两种匹配策略下的结果</figcaption>
-<p class="small">函数级模拟 · 请求长 5,376，旧缓存最多提供前 5 块。默认各组在 B4、B5 都有状态；若后继相同，分叉发生在 B6 内更靠后的位置。选择不同的边界条件。</p>
-<div class="ctrl"><label>匹配策略 <select id="proof"><option value="ahead">前瞻哈希 L=1</option><option value="old">普通哈希 ＋ 本地退块</option></select></label><label><input type="checkbox" checked id="different">第 4,481 个 token 不同</label></div>
+<p class="small">函数级模拟 · 请求长 5,376，旧缓存最多提供前 5 块。默认各组在 B4、B5 都有状态；若后继相同，分叉发生在 B6 内更靠后的位置。普通哈希退块仅作对照，不代表本次默认配置。</p>
+<div class="ctrl"><label>匹配策略 <select id="proof"><option value="ahead">前瞻哈希 L=1</option><option value="old">对照 · 普通哈希退块</option></select></label><label><input type="checkbox" checked id="different">第 4,481 个 token 不同</label></div>
 <div id="mtpGrid" class="matrix"></div><div id="mtpText" class="answer" aria-live="polite"></div>
 <p class="foot">B5 是公共前缀最后一块，B6 才是当前请求最后一块。旧策略中，保护这两个位置的条件可能不同。图中展示命中长度，未执行模型数值验证。</p></figure>
 <h3>两条代码路径的保护条件</h3>
 <ul><li><strong>启用前瞻哈希。</strong> 哈希键包含块后所需的 token。调度器关闭固定退块。后继不同，旧请求在该边界的键对本地和外部都不匹配。当前源码的 Memcache 非逐层模式声明支持此功能，现场仍须查看 <code>num_hash_lookahead_tokens</code>。</li>
-<li><strong>旧版 MTP、未启用前瞻且按整块匹配。</strong> 本地 Full Attention 在启用退块时移除一个匹配单位，Hybrid 还可能向前多探测一个单位验证边界。外部整块查询在该路径使用 <code>apply_eagle=False</code>，再由 <code>pool_scheduler</code> 检查是否进入当前 prompt 的最后一块。命中恰好停在该块起点时可以保留。内部分叉点因此可能被外部补回。是否发生还取决于实际保存的组和键。</li></ul>
+<li><strong>仅作对照，假设关闭前瞻并开启本地退块。</strong> 本地 Full Attention 在启用退块时移除一个匹配单位，Hybrid 还可能向前多探测一个单位验证边界。外部整块查询在该路径使用 <code>apply_eagle=False</code>，再由 <code>pool_scheduler</code> 检查是否进入当前 prompt 的最后一块。命中恰好停在该块起点时可以保留。内部分叉点因此可能被外部补回。是否发生还取决于实际保存的组和键。</li></ul>
 <p class="small">版本条件　此处外部裁剪要求 <code>use_eagle</code> 为真、关闭部分块匹配且 L=0。在所查 AscendStore 代码中，只有 <code>vllm_version_is("0.34.0")</code> 分支从投机配置读取该标志。不能仅凭 L=0 推断外部一定会退块。图 05B 的旧策略假设本地退块开启、池内有 B5 且 B6 才是提示词末块。此时末块起点为 4,480，命中长度等于该值，没有严格越过它。</p>
 <p class="warn"><strong>精度边界</strong>　若只有 Draft KV 与冷跑不一致，首先应检查投机接受率和速度。标准贪心校验仍由主模型决定是否接受，不能直接推出最终答案错误。若主模型 KV 或 GDN 恢复错误，校验本身使用的 logits 也可能错误。没有现场逐 token 对照，不能宣布存在精度故障，也不能排除风险。</p>
 <p class="small">上游设计　<a href="https://github.com/vllm-project/vllm/pull/61589">前瞻哈希的边界依赖</a>　·　<a href="https://github.com/vllm-project/vllm/pull/64096">Connector 支持条件</a></p>
@@ -307,7 +309,7 @@ details{margin:13px 0;background:#fff;border:1px solid var(--line);border-radius
 </section>
 <section id="ais"><div class="eyebrow">06　/　AISBench 实测</div><h2>先区分统计窗口，再判断命中原因</h2>
 <p><span class="badge">日志确认</span>封装脚本读取 vLLM 的累计计数器，按 engine 分别计算测试结束值减开始值，再跨实例求和。下文均按输入 token 计，不按请求数平均。外部命中表示调度时计入的新增覆盖量，不能直接换算成搬运字节或成功完成的物理读次数。</p>
-<h3>批次 A　14:39，外部查询有增量</h3>
+<h3 id="batch-a">批次 A　14:39，外部查询有增量</h3>
 <figure><figcaption><em>图 06</em>32,977 个输入 token 的来源</figcaption>
 <div class="scale" style="height:42px"><span class="loc" style="flex:18432">55.89%</span><span class="pool" style="flex:4608">13.97%</span><span class="calc" style="flex:9937">30.13%</span></div>
 <div class="result"><span class="h">HBM <b>18,432</b></span><span class="e">外部新增 <b>4,608</b></span><span>未覆盖 <b>9,937</b></span></div>
@@ -382,7 +384,7 @@ curl -fsS "$BASE/metrics" | grep '^vllm:cache_config_info{' | tr ',' '\n' |
 <p>按请求 ID、引擎和调度步关联。区分等待期间的重复查询与最终接纳。记录各组原始长度、回退后的公共长度、状态块是否为空、保留掩码和实际交接的边界。外部再记录各组键是否齐全、<code>kvpool hit tokens</code>、<code>need to load</code>、GET 结果和最后入账长度。用截断的哈希标识关联，无需记录原文。</p>
 <div class="note">若主模型组能到 B8、GDN 只到 B6，且外部成功补到 B8，才有证据把这次增量归因于 GDN 约束。只有 <code>need to load &gt; 0</code> 仍不足以证明是哪一组先失配，也不能证明物理加载已成功。</div>
 <h3>版本与方法</h3>
-<p class="small">依据用户提供的启动参数、AISBench 截图及本地仓库。vLLM <code>c410543d9f</code>，vLLM-Ascend <code>d260e82cb</code>，重点检查 <code>use_layerwise=false</code>。两份快照取自不同日期，未确认是现场配套安装版本。Ascend 对 vLLM 0.34.0 及其他版本有条件分支，不能交叉套用。现场服务未能连通，未重启或修改服务。</p>
+<p class="small">依据启动参数、AISBench 截图及本地 vLLM <code>c410543d9f</code> 和 vLLM-Ascend <code>d260e82cb</code> 快照。两份源码的 <a href="https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/core/kv_cache_coordinator.py#L65-L70">replay_boundaries 定义</a>与 <a href="https://github.com/vllm-project/vllm-ascend/blob/d260e82cbe1d47884eb49b874a2efb37eafb7db8/vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/coordinator.py#L310-L324">AscendStore 的一处调用</a>参数数量不同。这里按源码分支分析默认行为，尚未确认现场安装的配套版本及实际执行路径。</p>
 <p class="small">各节可展开行号与原始代码，离线可读。仓库链接指向所查提交，访问需要相应仓库权限。AISBench 封装为本地同名脚本副本，具体版本以现场文件为准。数值示例与日志分开标注；未执行真实跨 DP 缓存和模型精度复测。</p>
 <p class="small">上游交叉核对　<a href="https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/single_type_kv_cache_manager.py">Mamba 管理器</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/kv_transfer.py">外部边界写入</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/coordinator.py">外部查询协调器</a>。主线可能已更新，具体逻辑以文中快照为准。</p>
 </section>
@@ -443,20 +445,23 @@ function choose(group,attr,fn,initial){
  update(initial)
 }
 choose('poolChoice','pool',which=>{
- const h=5376,n=8245,extra=which==='complete'?1792:0,t=h+extra
- id('unionVal').textContent=t.toLocaleString('en-US')
- id('unionEnd').textContent=extra?'到 B8 末尾':'仍在 B6 末尾'
- id('deltaVal').textContent=extra.toLocaleString('en-US')
- id('deltaRange').textContent=extra?'B7 和 B8':'无需加载'
- id('logDemo').textContent='Total tokens: '+n+', kvpool hit tokens: '+t+', need to load: '+extra
- id('readWhy').textContent={
-  complete:'池里已具备 B7、B8 的连续 KV 和 B8 快照。7,168 包含本地的 5,376，两者相减才是需要加载的 1,792。B7 不必另有 GDN 快照。',
-  state:'虽然本地 Attention 已到 B8，交给池化的共同前缀只到 B6。池内单独的 B8 快照无法补出 B7、B8 的连续 KV。',
-  gap:'B8 的 KV 和快照都在池里，但从 B6 往后缺了 B7。Attention 无法跳过这个缺口，因而不能推进。',
-  kv:'池内 B7、B8 的 Attention KV 都在，但两个位置都没有可用的 GDN 快照，仍然只能从 B6 继续。'
- }[which]
- id('readRate').textContent='外部命中率 '+extra.toLocaleString('en-US')+' / 2,869 = '+(100*extra/(n-h)).toFixed(2)+'%　·　总命中率 '+t.toLocaleString('en-US')+' / 8,245 = '+(100*t/n).toFixed(2)+'%　·　剩余重算 '+(n-t).toLocaleString('en-US')+' 个 token'
-},'complete')
+ const cases={
+  cross:[0,8,'DP0 把 B1 至 B8 写入共享池。DP1 首次收到该前缀，本地一个块也没有，八块都由池化提供。'],
+  local:[8,8,'请求仍在预热过的 DP0，B8 的快照和全部 KV 都在本地。池中即使也有副本，仍然没有新增命中。'],
+  gap:[6,8,'本地 B7 已被回收，B6 可恢复。池里保留了 B7、B8 的连续 KV 及 B8 快照，可以跨过缺口。'],
+  snapshot:[6,8,'本地 Attention 齐全，GDN 只到 B6。另一生产者已写入 B8 快照及所需的 B7、B8 后缀，所以池化能扩展两块。'],
+  missing:[6,6,'两级都有 Attention KV，但自 B6 之后都没有可恢复的 GDN 快照。池化无法补齐，B7、B8 仍需计算。']
+ }
+ const [h,t,why]=cases[which],num=x=>(x*896).toLocaleString('en-US')
+ id('localVal').textContent=num(h)
+ id('localEnd').textContent=h?'到 B'+h:'未命中'
+ id('unionVal').textContent=num(t)
+ id('unionEnd').textContent='到 B'+t
+ id('deltaVal').textContent=num(t-h)
+ id('deltaRange').textContent=t>h?'B'+(h+1)+' 至 B'+t:'无新增'
+ id('readWhy').textContent=why
+ id('readRate').textContent='总命中率 '+num(t)+' / 8,245 = '+(100*t*896/8245).toFixed(2)+'%　·　需重算 '+(8245-t*896).toLocaleString('en-US')+' 个 token'
+},'cross')
 choose('forkCtl','fork',v=>{
  const x=Number(v), positions=[4480,4481,4482,4483,4484]
  function band(name,fn,last){
