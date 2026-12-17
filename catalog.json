@@ -369,7 +369,7 @@
       "slug": "qwen38-prefix-cache-gdn",
       "category": "code",
       "title": "Qwen3.8 前缀缓存命中分析",
-      "summary": "对照 HBM 与池化的命中规则，移动 token 分叉位置观察 MTP 前瞻哈希如何变化。结合 GDN 快照、Hybrid 对齐和双 DP 预热复盘 AISBench 命中率。",
+      "summary": "用 DCP 计算器对比块长、输入长度和公共前缀比例对命中率的影响。结合源码解释逐层池化、GDN 快照、MTP 前瞻哈希与 AISBench 双 DP 预热。",
       "tags": [
         "vLLM-Ascend",
         "Qwen3.8",
@@ -378,7 +378,9 @@
         "AscendStore",
         "MTP",
         "前瞻哈希",
-        "AISBench"
+        "AISBench",
+        "DCP",
+        "Layerwise"
       ],
       "updated": "2026-12-17",
       "source_revisions": {
