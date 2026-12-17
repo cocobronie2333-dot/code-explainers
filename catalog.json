@@ -369,7 +369,7 @@
       "slug": "qwen38-prefix-cache-gdn",
       "category": "code",
       "title": "Qwen3.8 前缀缓存命中分析",
-      "summary": "用 DCP 计算器对比块长、输入长度和公共前缀比例对命中率的影响。结合源码解释逐层池化、GDN 快照、MTP 前瞻哈希与 AISBench 双 DP 预热。",
+      "summary": "用 10 组对照图排查 DP、DCP、MTP、Hybrid 与逐层池化叠加时的命中损失。含 DCP 计算器、GDN 快照、前瞻哈希及 AISBench 复盘。",
       "tags": [
         "vLLM-Ascend",
         "Qwen3.8",
@@ -380,7 +380,9 @@
         "前瞻哈希",
         "AISBench",
         "DCP",
-        "Layerwise"
+        "Layerwise",
+        "DP",
+        "Hybrid"
       ],
       "updated": "2026-12-17",
       "source_revisions": {
