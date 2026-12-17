@@ -364,6 +364,26 @@
         "vllm-ascend-profiling": "d74134525",
         "rank0-capture": "13f69fa679a4649fc5e04d7ac70167766b311abb"
       }
+    },
+    {
+      "slug": "qwen38-prefix-cache-gdn",
+      "category": "code",
+      "title": "Qwen3.8 前缀缓存命中分析",
+      "summary": "从 AISBench 的两组命中率出发，交互对照 GDN 状态保存、Hybrid 缓存对齐、MTP 回退和 AscendStore 外部补齐，复盘双 DP 预热。",
+      "tags": [
+        "vLLM-Ascend",
+        "Qwen3.8",
+        "GDN",
+        "Prefix Cache",
+        "AscendStore",
+        "MTP",
+        "AISBench"
+      ],
+      "updated": "2026-12-17",
+      "source_revisions": {
+        "vllm": "c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15",
+        "vllm-ascend": "d260e82cbe1d47884eb49b874a2efb37eafb7db8"
+      }
     }
   ],
   "references": [
