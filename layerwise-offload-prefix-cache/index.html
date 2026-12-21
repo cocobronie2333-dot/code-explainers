@@ -907,14 +907,102 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <figcaption><span class="fig-n">Fig. 5</span>方案 B 的唯一性能代价在于非复用的独立层：因本地命中归零（<code>vllm_cached_tokens=0</code>），独立层的 <code>load_start_block</code> 也回退到 0，导致本可直读 HBM 的前缀多出一次 G2L 回搬与新块分配。</figcaption>
     </figure>
 
-    <pre class="ve-code">def max_local_cache_hit(self, request: Request) -&gt; int | None:
+    <pre class="ve-code"># 方案 B（PR #27502 实际零侵入实现，不改 vLLM Core）：
+# 在 LayerwiseKVPoolScheduler.bind_kv_cache_manager() 中，仅屏蔽“本地读”
+def bind_kv_cache_manager(self, kv_cache_manager: KVCacheManager) -&gt; None:
+    super().bind_kv_cache_manager(kv_cache_manager)
+    if self.layerwise_offload:
+        kv_cache_manager.prefix_cache_lookup_enabled = lambda request: False
+
+# 方案 A（PR #27493 上限约束思路）：
+def max_local_cache_hit(self, request: Request) -&gt; int | None:
     if not self.layerwise_offload:
         return None  # Bulk / 非 Offload Layerwise：不限制本地 APC
     if not self.enable_lookup or request.skip_reading_external_kv:
         return 0     # Offload 且不读外部池：复用层无法跨请求恢复，禁止本地命中
-    # 方案 B（极简）：直接 return 0，跳过本地 APC 查找，全权交由外部 Pool 命中
-    # 方案 A（最优）：先查 Pool 并暂存结果，return pool_hit 保住独立层 HBM 零搬运
     return self._lookup_and_cache_layerwise_offload_hit(request)</pre>
+
+    <p>拆开看方案 B（<code>PR #27502</code>）的完整执行生命周期：它把控制点精准拆成<b>引擎启动期（1 次注入）</b>与<b>每请求调度期（3 处读路径短路，写路径不拦截）</b>，因此无需修改 vLLM Core 调度器即可实现“保留生产侧 <code>enable_caching=True</code>、仅关闭消费侧本地查找”。</p>
+
+    <figure id="fig-pr27502-lifecycle">
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 392" aria-label="PR 27502 在引擎启动期注入 bind_kv_cache_manager 与调度期 3 处短路拦截的生命周期图" role="img" style="--ve-min: 755px">
+          <rect class="ve-bnd" x="20" y="14" width="840" height="106" rx="8"/>
+          <text class="ve-bnd-t" x="34" y="34">阶段一 · 引擎启动期（仅调 1 次 · Scheduler.__init__）</text>
+
+          <path class="ve-e" d="M244 76 H282"/>
+          <path class="ve-e is-hot" d="M526 76 H564"/>
+
+          <g class="ve-n">
+            <rect class="sh" x="36" y="48" width="208" height="58" rx="6"/>
+            <text x="140" y="72">① plan_kv_cache</text>
+            <text class="sub" x="140" y="92">任一 PP 复用标记同步给调度</text>
+          </g>
+
+          <g class="ve-n">
+            <rect class="sh" x="282" y="48" width="244" height="58" rx="6"/>
+            <text x="404" y="72">② 构造 Connector &amp; Manager</text>
+            <text class="sub" x="404" y="92">offload=True · enable_caching=True</text>
+          </g>
+
+          <g class="ve-n is-key">
+            <rect class="sh" x="564" y="48" width="280" height="58" rx="6"/>
+            <text x="704" y="72">③ bind_kv_cache_manager()</text>
+            <text class="sub" x="704" y="92">lookup_enabled = lambda _: False</text>
+          </g>
+
+          <rect class="ve-bnd" x="20" y="136" width="840" height="242" rx="8"/>
+          <text class="ve-bnd-t" x="34" y="156">阶段二 · 每次新请求调度期（Scheduler.schedule() · num_computed_tokens == 0）</text>
+
+          <path class="ve-e is-hot" d="M280 206 H318"/>
+          <path class="ve-e is-hot" d="M562 206 H600"/>
+
+          <rect class="seg-fill-accent" x="36" y="170" width="244" height="72" rx="6"/>
+          <text class="svg-accent" x="158" y="192" text-anchor="middle">时机 ② · 查本地 APC（短路）</text>
+          <text class="svg-sub" x="158" y="212" text-anchor="middle">常规 / 混合双入口首行均拦截</text>
+          <text class="svg-mono" x="158" y="232" text-anchor="middle">返回 (empty, 0, 0)</text>
+
+          <rect class="seg-fill-ok" x="318" y="170" width="244" height="72" rx="6"/>
+          <text class="svg-ok" x="440" y="192" text-anchor="middle">第二级 · 查外部 KV Pool</text>
+          <text class="svg-sub" x="440" y="212" text-anchor="middle">传入 block_aligned_local = 0</text>
+          <text class="svg-mono" x="440" y="232" text-anchor="middle">Memcache 从 0 查得 hit</text>
+
+          <rect class="seg-fill-ok" x="600" y="170" width="244" height="72" rx="6"/>
+          <text class="svg-ok" x="722" y="192" text-anchor="middle">第三级 · 仲裁与分配物理页</text>
+          <text class="svg-sub" x="722" y="212" text-anchor="middle">num_computed = 0 + hit</text>
+          <text class="svg-mono" x="722" y="232" text-anchor="middle">allocate_slots 补齐终点页</text>
+
+          <rect class="seg-fill-muted" x="36" y="266" width="244" height="92" rx="6"/>
+          <text class="svg-lbl" x="158" y="290" text-anchor="middle">时机 ① · 准入排序（可选）</text>
+          <text class="svg-sub" x="158" y="312" text-anchor="middle">get_num_cached_tokens(req)</text>
+          <text class="svg-mono-dim" x="158" y="336" text-anchor="middle">lookup=False ⇒ 返回 0（不乱排）</text>
+
+          <rect class="seg-fill-muted" x="318" y="266" width="244" height="92" rx="6"/>
+          <text class="svg-lbl" x="440" y="290" text-anchor="middle">时机 ③ · 命中率打点</text>
+          <text class="svg-sub" x="440" y="312" text-anchor="middle">record_prefix_cache_stats()</text>
+          <text class="svg-mono-dim" x="440" y="336" text-anchor="middle">lookup=False ⇒ 跳过本地 miss</text>
+
+          <rect class="seg-fill-ok" x="600" y="266" width="244" height="92" rx="6"/>
+          <text class="svg-ok" x="722" y="290" text-anchor="middle">写回阶段 · 不经此开关</text>
+          <text class="svg-sub" x="722" y="312" text-anchor="middle">cache_blocks() 查 enable_caching</text>
+          <text class="svg-ok" x="722" y="336" text-anchor="middle">仍 True ⇒ Mamba 快照照常</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">Fig. 6</span><code>bind_kv_cache_manager</code> 在引擎启动期执行一次方法替换，使调度期 3 处读/统计入口自动短路返回 0，而 <code>cache_blocks()</code> 仍看 <code>self.enable_caching=True</code>，确保 Mamba 块表与快照生产侧毫发无损。</figcaption>
+    </figure>
+
+    <div class="callout-grid">
+      <div class="note-card">
+        <span class="chip ok">启动期 · 只调 1 次</span>
+        <h3>bind_kv_cache_manager 时机</h3>
+        <p>在 <code>Scheduler.__init__()</code>（<code>scheduler.py:367-398</code>）完成 <code>plan_kv_cache</code>、构造 <code>connector</code> 与 <code>KVCacheManager(enable_caching=True)</code> 后立即调用；若外套 <code>MultiConnector</code> 会透传到每个子 Connector（<code>multi_connector.py:335-337</code>），在首个请求到达前完成注入。</p>
+      </div>
+      <div class="note-card">
+        <span class="chip warn">调度期 · 3 处读拦截 + 写放行</span>
+        <h3>为何统计与快照都不出错</h3>
+        <p><b>① 准入排序</b>（<code>kv_cache_manager.py:261</code>）返 0 防止按失效 HBM 乱排；<b>② 查本地 APC</b>（<code>:307 / :374</code>）常规与混合双入口首行均短路返 0；<b>③ 统计打点</b>（<code>:271</code>）跳过本地 miss，外池命中仍由 <code>connector_prefix_cache_stats</code> 记录；<b>写回</b>（<code>:821</code>）看 <code>self.enable_caching</code>，照常产出块表与 Mamba 快照。</p>
+      </div>
+    </div>
 
     <div class="ve-table">
       <table>
@@ -999,7 +1087,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <text class="svg-sub" x="484" y="294">放弃细粒度公约数，退化为巨大的 scheduler_block_size</text>
         </svg>
       </div>
-      <figcaption><span class="fig-n">Fig. 6</span>GLM 5.3 无 Mamba 层，关全局开关可临时止血但仍有 3 项外围限制；Mamba / GDN 混合模型一旦关全局开关，<code>mamba_block_size</code> 退化为 <code>max_model_len</code> 并破坏整套按块快照协议。</figcaption>
+      <figcaption><span class="fig-n">Fig. 7</span>GLM 5.3 无 Mamba 层，关全局开关可临时止血但仍有 3 项外围限制；Mamba / GDN 混合模型一旦关全局开关，<code>mamba_block_size</code> 退化为 <code>max_model_len</code> 并破坏整套按块快照协议。</figcaption>
     </figure>
 
     <figure id="fig-mamba-layout">
@@ -1032,7 +1120,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <text class="svg-risk" x="36" y="256">✕ lcm_block_size 被拉爆到 128K+，且无块边界快照 → 所有短于 128K 的请求，外部 KV Pool 命中率归 0%</text>
         </svg>
       </div>
-      <figcaption><span class="fig-n">Fig. 7</span>关闭全局 <code>enable_prefix_caching</code> 会把 Mamba 从“1152 整块稀疏快照”打回“128K 单槽原地滚雪球”，导致整个外部 KV Pool 跨请求复用失效。</figcaption>
+      <figcaption><span class="fig-n">Fig. 8</span>关闭全局 <code>enable_prefix_caching</code> 会把 Mamba 从“1152 整块稀疏快照”打回“128K 单槽原地滚雪球”，导致整个外部 KV Pool 跨请求复用失效。</figcaption>
     </figure>
 
     <p>为什么关闭全局 <code>enable_prefix_caching=False</code> 会把 <code>mamba_block_size</code> 直接变成 <code>max_model_len</code>？对照 <code>vllm_ascend/patch/platform/patch_mamba_config.py</code> 与 <code>vllm/model_executor/models/config.py:1357-1364</code> 的启动执行顺序可以逐行追踪：</p>
@@ -1200,7 +1288,7 @@ if cache_config.enable_prefix_caching and explicit_mamba_block_size is None:
           <button type="button" data-go="1" aria-label="下一步">下一步</button>
         </div>
       </div>
-      <figcaption><span class="fig-n">Fig. 8</span>最新 <code>main</code> 开启 <code>use_scheduler_lookup=True</code> 后，与“先查 Pool 定上限”高度契合：前置探测走极轻量 <code>batch_is_exist</code> 天然覆盖 SSD 且不触发同步拉热，真正耗时的拉热与加租留在调度后统一执行。</figcaption>
+      <figcaption><span class="fig-n">Fig. 9</span>最新 <code>main</code> 开启 <code>use_scheduler_lookup=True</code> 后，与“先查 Pool 定上限”高度契合：前置探测走极轻量 <code>batch_is_exist</code> 天然覆盖 SSD 且不触发同步拉热，真正耗时的拉热与加租留在调度后统一执行。</figcaption>
     </figure>
 
     <div class="callout-grid">
@@ -1220,8 +1308,9 @@ if cache_config.enable_prefix_caching and explicit_mamba_block_size is None:
   <section class="sources" aria-label="源码参考">
     <p class="ve-label caps">核对源码清单</p>
     <ul>
-      <li><code>vllm/v1/core/sched/scheduler.py:426-428, 1139-1242</code> — 两级前缀命中仲裁、<code>max_cache_hit_length</code> 通道与 <code>need_mamba_block_aligned_split</code></li>
-      <li><code>vllm/v1/core/kv_cache_manager.py:280-342, 830-861</code> — <code>get_computed_blocks</code> 与 <code>truncate_computed_blocks</code>（Mamba 切片语义）</li>
+      <li><code>vllm/v1/core/sched/scheduler.py:367-398, 426-428, 667-679, 1139-1242, 1564, 2868</code> — 启动期 <code>bind_kv_cache_manager</code>、两级命中仲裁、准入排序与打点</li>
+      <li><code>vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py:335-337</code> — <code>MultiConnector</code> 向子 Connector 透传 <code>bind_kv_cache_manager</code></li>
+      <li><code>vllm/v1/core/kv_cache_manager.py:261, 271, 280-374, 821, 830-861</code> — <code>prefix_cache_lookup_enabled</code> 3 处拦截点、<code>cache_blocks</code> 写回与 <code>truncate_computed_blocks</code></li>
       <li><code>vllm/v1/core/single_type_kv_cache_manager.py:1902-1935</code> — <code>MambaManager.Params.enable_prefix_caching</code> 与稀疏块表行长</li>
       <li><code>vllm/v1/core/kv_cache_utils.py:844-856</code> — 关闭 Mamba 前缀缓存时 <code>hash_block_size</code> 退化逻辑</li>
       <li><code>vllm_ascend/patch/platform/patch_mamba_config.py:73-74, 138-139, 156-157</code> &amp; <code>vllm/model_executor/models/config.py:1357-1364</code> — 关闭 <code>enable_prefix_caching</code> 时 <code>mamba_block_size</code> 退化为 <code>max_model_len</code> 的完整初始化路径</li>
