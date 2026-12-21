@@ -950,47 +950,129 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
   <section id="sec-apc-trap">
     <div class="sec-head">
       <p class="ve-label caps">知识点 4</p>
-      <h2>为何不能直接关全局 enable_prefix_caching=False</h2>
+      <h2>为何不能直接关全局 enable_prefix_caching=False（以及为何 GLM 5.3 例外）</h2>
     </div>
-    <p>在 vLLM 的实现中，<code>cache_config.enable_prefix_caching</code> 同时捆绑了<b>生产侧协议</b>（如何让 Mamba 循环状态产出按块对齐、按位置寻址的可复用快照）和<b>消费侧查询</b>（是否查本地 HBM 缓存）。Layerwise Offload 要关的只是消费侧的本地查找，绝不能把生产侧协议一起关掉。</p>
+    <p>在 vLLM 中，<code>cache_config.enable_prefix_caching</code> 同时捆绑了<b>生产侧协议</b>（如何让 Mamba 循环状态产出按块对齐、按位置寻址的可复用快照）和<b>消费侧查询</b>（是否查本地 HBM 缓存）。GLM 5.3 是纯 Attention（MLA + Indexer）架构，KV 天然按块追加写且配了 <code>kv_connector</code> 仍会算 <code>block_hashes</code>，因此临时关全局开关能跑通；但一旦模型含 Mamba / GDN 循环状态层，关总开关会引发<b>四连炸</b>，直接让外部 KV Pool 跨请求命中归零。</p>
 
     <figure id="fig-mamba-trap">
       <div class="frame">
-        <svg class="ve-svg" viewBox="0 0 880 286" aria-label="Attention 追加写与 Mamba 原地滚动覆盖的机理差异及关闭全局开关的三重破坏" role="img" style="--ve-min: 755px">
-          <rect class="ve-bnd" x="20" y="18" width="404" height="250" rx="8"/>
-          <text class="ve-bnd-t" x="32" y="38">普通 Attention · Append-Only（追加写）</text>
-          <rect class="ve-bnd" x="456" y="18" width="404" height="250" rx="8"/>
-          <text class="ve-bnd-t" x="468" y="38">Mamba / Recurrent · In-Place（原地滚动）</text>
+        <svg class="ve-svg" viewBox="0 0 880 342" aria-label="GLM 5.3 纯 Attention 与 Mamba 混合模型关闭全局 enable_prefix_caching 的影响对比" role="img" style="--ve-min: 755px">
+          <rect class="ve-bnd" x="20" y="16" width="404" height="310" rx="8"/>
+          <text class="ve-bnd-t" x="32" y="36">GLM 5.3 · 纯 Attention（无 Mamba，可临时止血）</text>
+          <rect class="ve-bnd" x="456" y="16" width="404" height="310" rx="8"/>
+          <text class="ve-bnd-t" x="468" y="36">Mamba / GDN 混合模型（关闭总开关触发四连炸）</text>
 
-          <rect class="seg-fill-ok" x="40" y="64" width="76" height="44" rx="5"/>
-          <text class="svg-mono" x="78" y="91" text-anchor="middle">Blk 0</text>
-          <rect class="seg-fill-ok" x="128" y="64" width="76" height="44" rx="5"/>
-          <text class="svg-mono" x="166" y="91" text-anchor="middle">Blk 1</text>
-          <rect class="seg-fill-ok" x="216" y="64" width="76" height="44" rx="5"/>
-          <text class="svg-mono" x="254" y="91" text-anchor="middle">Blk 2</text>
-          <rect class="seg-fill-muted" x="304" y="64" width="96" height="44" rx="5"/>
-          <text class="svg-mono-dim" x="352" y="91" text-anchor="middle">Blk k…</text>
+          <rect class="seg-fill-ok" x="36" y="54" width="76" height="40" rx="5"/>
+          <text class="svg-mono" x="74" y="79" text-anchor="middle">Blk 0</text>
+          <rect class="seg-fill-ok" x="122" y="54" width="76" height="40" rx="5"/>
+          <text class="svg-mono" x="160" y="79" text-anchor="middle">Blk 1</text>
+          <rect class="seg-fill-ok" x="208" y="54" width="76" height="40" rx="5"/>
+          <text class="svg-mono" x="246" y="79" text-anchor="middle">Blk 2</text>
+          <rect class="seg-fill-muted" x="294" y="54" width="112" height="40" rx="5"/>
+          <text class="svg-mono-dim" x="350" y="79" text-anchor="middle">Blk k…</text>
 
-          <text class="svg-lbl" x="40" y="142">天然按位置追加，历史块永不被覆盖</text>
-          <text class="svg-sub" x="40" y="168">• 即使关掉 enable_prefix_caching，块表仍按位置排布</text>
-          <text class="svg-sub" x="40" y="192">• 只要配了 kv_connector，block_hashes 照常计算</text>
-          <text class="svg-ok" x="40" y="226">→ 纯 Transformer 关闭全局开关仍能勉强跑通</text>
+          <text class="svg-ok" x="36" y="124">✓ Append-Only：天然按块追加，永不覆盖历史</text>
+          <text class="svg-ok" x="36" y="148">✓ core.py:248：有 kv_connector 照算 Hash</text>
+          <text class="svg-lbl" x="36" y="172">→ 外部 KV Pool 仍可按 128 整块查表与命中</text>
 
-          <rect class="slot-crash" x="476" y="64" width="150" height="44" rx="5"/>
-          <text class="svg-risk" x="551" y="91" text-anchor="middle">单槽原地覆盖 S_t</text>
-          <path class="ve-e is-hot" d="M626 86 H684"/>
-          <text class="svg-mono-dim" x="700" y="82">行长缩成 1+spec</text>
-          <text class="svg-mono-dim" x="700" y="102">跨块即冲毁 S_1152</text>
+          <path stroke="var(--border-bright)" stroke-width="1" stroke-dasharray="4 4" d="M36 194 H408"/>
 
-          <text class="svg-risk" x="476" y="142">关闭全局 enable_prefix_caching 触发三重破坏：</text>
-          <text class="svg-sub" x="476" y="168">① 块表不再按序列位置展开，按页号恢复越界</text>
-          <text class="svg-sub" x="476" y="192">② Mamba 块边界对齐切分关闭，块末无快照</text>
-          <text class="svg-sub" x="476" y="216">③ hash_block_size 退化为大块，Key 粒度漂移</text>
-          <text class="svg-accent" x="476" y="246">→ 必须保持总开关 True，仅在调度层跳过本地命中</text>
+          <text class="svg-warn" x="36" y="220">▲ 但即便在 GLM 5.3 上，仍有 3 项边界限制：</text>
+          <text class="svg-sub" x="36" y="246">1. D 节点开 decoder_append_prefill 会启动报错</text>
+          <text class="svg-sub" x="36" y="272">2. 缓存感知准入窗口与本地 KV Events 连带关闭</text>
+          <text class="svg-sub" x="36" y="298">3. 若存在未复用独立层，多出 1 次 G2L 回搬</text>
+
+          <rect class="slot-crash" x="472" y="52" width="372" height="56" rx="5"/>
+          <text class="svg-risk" x="484" y="74">① 块粒度拉爆到 max_model_len（最致命）</text>
+          <text class="svg-sub" x="484" y="96">mamba_block_size=128K → lcm=128K，Pool 命中 0%</text>
+
+          <rect class="slot-crash" x="472" y="118" width="372" height="56" rx="5"/>
+          <text class="svg-risk" x="484" y="140">② Mamba 块表缩成单槽原地滚动</text>
+          <text class="svg-sub" x="484" y="162">行长 cdiv(max_len,1152) → 1+spec，页号恢复失效</text>
+
+          <rect class="slot-crash" x="472" y="184" width="372" height="56" rx="5"/>
+          <text class="svg-risk" x="484" y="206">③ 块边界对齐切分与 Checkpoint 全部关闭</text>
+          <text class="svg-sub" x="484" y="228">跨过 1152 立刻冲毁 S_1152，Pool 无合法状态快照</text>
+
+          <rect class="slot-crash" x="472" y="250" width="372" height="56" rx="5"/>
+          <text class="svg-risk" x="484" y="272">④ 混合模型 hash_block_size 粒度退化</text>
+          <text class="svg-sub" x="484" y="294">放弃细粒度公约数，退化为巨大的 scheduler_block_size</text>
         </svg>
       </div>
-      <figcaption><span class="fig-n">Fig. 6</span>普通 Attention 天然按块追加，而 Mamba 循环状态依赖 <code>enable_prefix_caching=True</code> 维持按位置索引的稀疏块表与块边界对齐切分。</figcaption>
+      <figcaption><span class="fig-n">Fig. 6</span>GLM 5.3 无 Mamba 层，关全局开关可临时止血但仍有 3 项外围限制；Mamba / GDN 混合模型一旦关全局开关，<code>mamba_block_size</code> 退化为 <code>max_model_len</code> 并破坏整套按块快照协议。</figcaption>
     </figure>
+
+    <figure id="fig-mamba-layout">
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 284" aria-label="开启与关闭 enable_prefix_caching 时 Mamba 状态快照边界与块粒度对比" role="img" style="--ve-min: 755px">
+          <rect class="ve-bnd" x="20" y="14" width="840" height="122" rx="8"/>
+          <text class="ve-bnd-t" x="34" y="34">enable_prefix_caching = True（生产侧协议完整：每 1152 留状态快照）</text>
+
+          <rect class="seg-fill-ok" x="36" y="50" width="166" height="42" rx="5"/>
+          <text class="svg-mono" x="119" y="76" text-anchor="middle">0→1152 留 S_1152</text>
+          <rect class="seg-fill-ok" x="210" y="50" width="166" height="42" rx="5"/>
+          <text class="svg-mono" x="293" y="76" text-anchor="middle">1152→2304 留 S_2304</text>
+          <rect class="seg-fill-muted" x="384" y="50" width="60" height="42" rx="5"/>
+          <text class="svg-mono-dim" x="414" y="76" text-anchor="middle">…</text>
+          <rect class="seg-fill-accent" x="452" y="50" width="160" height="42" rx="5"/>
+          <text class="svg-accent" x="532" y="76" text-anchor="middle">页 11 · 13824 有效</text>
+          <rect class="seg-fill-muted" x="622" y="50" width="222" height="42" rx="5"/>
+          <text class="svg-mono" x="733" y="76" text-anchor="middle">lcm=1152 · 稀疏位置块表</text>
+
+          <text class="svg-ok" x="36" y="120">✓ Chunked Prefill 在 1152 边界对齐切分 → 外部 KV Pool 每 1152 token 均可存入并跨请求恢复</text>
+
+          <rect class="ve-bnd" x="20" y="150" width="840" height="122" rx="8"/>
+          <text class="ve-bnd-t" x="34" y="170">enable_prefix_caching = False（生产侧协议瘫痪：mamba_block_size = max_model_len）</text>
+
+          <rect class="seg-fill-risk" x="36" y="186" width="548" height="42" rx="5"/>
+          <text class="svg-risk" x="310" y="212" text-anchor="middle">0 ── 1152 (算过即被覆盖冲毁!) ── 14912 ── …… ── 128K (max_model_len)</text>
+          <rect class="slot-crash" x="594" y="186" width="250" height="42" rx="5"/>
+          <text class="svg-risk" x="719" y="212" text-anchor="middle">仅 1 槽 [slot 0: S_t 原地覆盖]</text>
+
+          <text class="svg-risk" x="36" y="256">✕ lcm_block_size 被拉爆到 128K+，且无块边界快照 → 所有短于 128K 的请求，外部 KV Pool 命中率归 0%</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">Fig. 7</span>关闭全局 <code>enable_prefix_caching</code> 会把 Mamba 从“1152 整块稀疏快照”打回“128K 单槽原地滚雪球”，导致整个外部 KV Pool 跨请求复用失效。</figcaption>
+    </figure>
+
+    <div class="ve-table">
+      <table>
+        <thead>
+          <tr>
+            <th>检查项</th>
+            <th>GLM 5.3（纯 Attention）关全局开关</th>
+            <th>Mamba / GDN 混合模型关全局开关</th>
+            <th>保持全局 True + 方案 A / B</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>block_hashes</code> 生成</td>
+            <td><span class="chip ok">正常</span>（有 <code>kv_connector</code> 仍生成）</td>
+            <td><span class="chip risk">退化</span>（<code>hash_block_size</code> 退化为大块）</td>
+            <td><span class="chip ok">正常</span></td>
+          </tr>
+          <tr>
+            <td>外部 Pool 最小命中粒度</td>
+            <td><span class="chip ok">128 / 整块不变</span></td>
+            <td><span class="chip risk">拉爆到 max_model_len（命中 0%）</span></td>
+            <td><span class="chip ok">保持 1152 整块</span></td>
+          </tr>
+          <tr>
+            <td>Mamba 块表 &amp; 边界快照</td>
+            <td>不适用（无 Mamba 层）</td>
+            <td><span class="chip risk">缩成 1 槽 + 关闭对齐切分</span></td>
+            <td><span class="chip ok">完整保留</span></td>
+          </tr>
+          <tr>
+            <td><code>decoder_append_prefill</code> / 准入调度</td>
+            <td><span class="chip warn">报错或被连带关闭</span></td>
+            <td><span class="chip risk">报错或被连带关闭</span></td>
+            <td><span class="chip ok">完整保留</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 
   <section id="sec-main-ssd">
@@ -1089,7 +1171,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <button type="button" data-go="1" aria-label="下一步">下一步</button>
         </div>
       </div>
-      <figcaption><span class="fig-n">Fig. 7</span>最新 <code>main</code> 开启 <code>use_scheduler_lookup=True</code> 后，与“先查 Pool 定上限”高度契合：前置探测走极轻量 <code>batch_is_exist</code> 天然覆盖 SSD 且不触发同步拉热，真正耗时的拉热与加租留在调度后统一执行。</figcaption>
+      <figcaption><span class="fig-n">Fig. 8</span>最新 <code>main</code> 开启 <code>use_scheduler_lookup=True</code> 后，与“先查 Pool 定上限”高度契合：前置探测走极轻量 <code>batch_is_exist</code> 天然覆盖 SSD 且不触发同步拉热，真正耗时的拉热与加租留在调度后统一执行。</figcaption>
     </figure>
 
     <div class="callout-grid">
@@ -1113,6 +1195,9 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <li><code>vllm/v1/core/kv_cache_manager.py:280-342, 830-861</code> — <code>get_computed_blocks</code> 与 <code>truncate_computed_blocks</code>（Mamba 切片语义）</li>
       <li><code>vllm/v1/core/single_type_kv_cache_manager.py:1902-1935</code> — <code>MambaManager.Params.enable_prefix_caching</code> 与稀疏块表行长</li>
       <li><code>vllm/v1/core/kv_cache_utils.py:844-856</code> — 关闭 Mamba 前缀缓存时 <code>hash_block_size</code> 退化逻辑</li>
+      <li><code>vllm/platforms/interface.py:1201-1202</code> &amp; <code>vllm/config/vllm.py:3805-3815</code> — <code>enable_prefix_caching=False</code> 时禁止设 <code>mamba_block_size</code> 并退化为 <code>max_model_len</code></li>
+      <li><code>vllm/model_executor/layers/mamba/abstract.py:102-108</code> &amp; <code>checkpoint.py:116-117</code> — Mamba 块表开关与 prefill checkpoint 导出条件</li>
+      <li><code>vllm_ascend/platform.py:2576-2577</code> — D 节点 <code>decoder_append_prefill</code> 对 <code>--enable-prefix-caching</code> 的强制校验</li>
       <li><code>vllm/v1/engine/core.py:248-264</code> — <code>request_block_hasher</code> 创建条件（<code>enable_prefix_caching or kv_connector is not None</code>）</li>
       <li><code>vllm_ascend/.../ascend_store/pool_scheduler.py:133-140, 273-353, 1050-1077</code> — Bulk vs Layerwise 粒度限制、增量回报与 <code>enable_lookup</code></li>
       <li><code>vllm_ascend/.../ascend_store/layerwise/pool_scheduler.py:90-245, 286-340, 532-548</code>（<code>upstream/main b917fb47ae</code>）— <code>use_scheduler_lookup</code>、<code>skip_tokens=0</code> 与租约回收</li>
