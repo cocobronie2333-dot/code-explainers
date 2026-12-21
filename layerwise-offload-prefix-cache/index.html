@@ -1,0 +1,1512 @@
+<!doctype html>
+<html lang="zh-CN" data-register="blueprint">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Layerwise Offload 与 KV Pool 前缀命中一致性原理全景</title>
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style data-ve-kit>
+/* visual-explainer kit. The renderer inlines this file at <link rel="stylesheet" data-ve-kit>.
+   Tokens sit in :where(), so a page's own :root rules (topic motif, a named palette) always win.
+   A page picks its register with <html data-register="instrument|blueprint|paper|editorial">; Instrument is the default. */
+
+/* scale, shared by every register */
+:where(:root) {
+  color-scheme: light dark;
+  --t-label: .75rem; --t-small: .875rem; --t-body: 1rem; --t-lead: 1.25rem; --t-h2: 1.625rem; --t-h1: clamp(2.25rem, 5.5vw, 4rem);
+  --s-1: .25rem; --s-2: .5rem; --s-3: .75rem; --s-4: 1rem; --s-5: 1.5rem; --s-6: 2rem; --s-7: 3rem; --s-8: 4.5rem;
+  --r-1: 4px; --r-2: 10px;
+  --ease: cubic-bezier(.16,1,.3,1); --fast: 150ms; --med: 300ms; --slow: 500ms;
+}
+
+/* Instrument (default): Geist, near-black and amber; dark first */
+:where(:root) {
+  --bg: #0b0d0c; --surface: #121614; --border: #1f2522; --border-bright: #5e6662;
+  --text: #e6ebe8; --text-dim: #919d97; --accent: #f2a93b; --accent-dim: rgba(242,169,59,.14);
+  --ok: #6fcf97; --warn: #e8c547; --risk: #ef6f5c; --info: #6cb6e0;
+  --node-top: color-mix(in srgb, var(--text) 7%, var(--surface)); --lift: rgb(0 0 0 / .45); --halo: 32%;
+  --font-body: 'Geist', 'Segoe UI', sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+  --font-display: var(--font-body); --display-weight: 600;
+  --stage: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--text) 13%, transparent) 1px, transparent 1.5px) 0 0 / 20px 20px;
+}
+@media (prefers-color-scheme: light) {
+  :where(:root) {
+    --bg: #f4f5f3; --surface: #ffffff; --border: #dfe3e0; --border-bright: #888e8b;
+    --text: #121614; --text-dim: #545e59; --accent: #955700; --accent-dim: rgba(149,87,0,.12);
+    --ok: #1c7443; --warn: #7a5e00; --risk: #b0341e; --info: #1a6890;
+    --node-top: var(--surface); --lift: rgb(18 22 20 / .12); --halo: 22%;
+  }
+}
+
+/* Blueprint: IBM Plex, blue-black, a 24px line grid on the stage, r-1 everywhere; dark first */
+:where(:root[data-register="blueprint"]) {
+  --bg: #0d1520; --surface: #132031; --border: #22324a; --border-bright: #596b87;
+  --text: #e3ecf5; --text-dim: #92a6bb; --accent: #ffb547; --accent-dim: rgba(255,181,71,.14);
+  --ok: #6fd3a0; --warn: #e8d36a; --risk: #ff7b6b; --info: #7cc0f0;
+  --font-body: 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --r-2: 4px;
+  --stage: linear-gradient(color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(90deg, color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 1px) 0 0 / 24px 24px;
+}
+@media (prefers-color-scheme: light) {
+  :where(:root[data-register="blueprint"]) {
+    --bg: #f2f6fa; --surface: #ffffff; --border: #d6e0ea; --border-bright: #818f9e;
+    --text: #0f1a26; --text-dim: #4d6074; --accent: #a34700; --accent-dim: rgba(163,71,0,.12);
+    --ok: #1c7443; --warn: #776300; --risk: #b0341e; --info: #145f99;
+  }
+}
+
+/* Paper: Newsreader headings over Atkinson Hyperlegible, ink blue; light first */
+:where(:root[data-register="paper"]) {
+  --bg: #f7f7f4; --surface: #ffffff; --border: #e3e3dc; --border-bright: #8e8e8a;
+  --text: #17191c; --text-dim: #575c63; --accent: #2c4cd0; --accent-dim: rgba(44,76,208,.12);
+  --ok: #1d7443; --warn: #836000; --risk: #b3301d; --info: #1b6a94;
+  --node-top: var(--surface); --lift: rgb(18 22 20 / .12); --halo: 22%;
+  --font-body: 'Atkinson Hyperlegible Next', 'Segoe UI', sans-serif;
+  --font-mono: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
+  --font-display: 'Newsreader', Georgia, serif; --display-weight: 500;
+}
+@media (prefers-color-scheme: dark) {
+  :where(:root[data-register="paper"]) {
+    --bg: #111316; --surface: #181b1f; --border: #262a30; --border-bright: #62676c;
+    --text: #e8e8e3; --text-dim: #9ba1a9; --accent: #93a6ff; --accent-dim: rgba(147,166,255,.14);
+    --ok: #6cc492; --warn: #e3b94d; --risk: #f0806b; --info: #6fb8dc;
+    --node-top: color-mix(in srgb, var(--text) 7%, var(--surface)); --lift: rgb(0 0 0 / .45); --halo: 32%;
+  }
+}
+
+/* Editorial: Instrument Serif display over Instrument Sans; light first */
+:where(:root[data-register="editorial"]) {
+  --bg: #fbfbf9; --surface: #f1f0ec; --border: #e2e0da; --border-bright: #8c8a85;
+  --text: #111111; --text-dim: #5a5853; --accent: #cc3418; --accent-dim: rgba(204,52,24,.12);
+  --ok: #1d7443; --warn: #836000; --risk: #a01d48; --info: #1b6a94;
+  --node-top: var(--surface); --lift: rgb(18 22 20 / .12); --halo: 22%;
+  --font-body: 'Instrument Sans', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-display: 'Instrument Serif', Georgia, serif; --display-weight: 400;
+}
+@media (prefers-color-scheme: dark) {
+  :where(:root[data-register="editorial"]) {
+    --bg: #0f0f0f; --surface: #1a1a19; --border: #2b2a28; --border-bright: #696763;
+    --text: #f2f0eb; --text-dim: #a4a19b; --accent: #ff6e50; --accent-dim: rgba(255,110,80,.14);
+    --ok: #6cc492; --warn: #e3b94d; --risk: #f57fa2; --info: #7cb8e8;
+    --node-top: color-mix(in srgb, var(--text) 7%, var(--surface)); --lift: rgb(0 0 0 / .45); --halo: 32%;
+  }
+}
+
+/* base */
+html { font-size: 17px; }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 400 var(--t-body)/1.6 var(--font-body); text-wrap: pretty; font-kerning: normal; font-synthesis: none; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--accent-dim); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { max-width: 64rem; margin: 0 auto; padding: var(--s-8) var(--s-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-8); }
+section, figure, header { min-width: 0; }
+header { display: grid; gap: var(--s-4); }
+header + figure { margin-top: calc(var(--s-6) - var(--s-8)); }
+/* text-box trims to cap height and baseline, so gaps are measured from the letters, not the line box */
+h1, h2, .kpi .val { text-box: trim-both cap alphabetic; }
+h1 { font-size: var(--t-h1); line-height: 1.05; font-family: var(--font-display); font-weight: var(--display-weight); letter-spacing: -.035em; text-wrap: balance; max-width: 16ch; margin-bottom: var(--s-2); }
+h1 .num { color: var(--accent); font-variant-numeric: tabular-nums; }
+h2 { font-size: var(--t-h2); line-height: 1.2; font-family: var(--font-display); font-weight: var(--display-weight); letter-spacing: -.015em; text-wrap: balance; }
+/* section opener: hairline, mono label in columns 1–3, h2 in 4–12, on one baseline */
+.sec-head { display: grid; gap: var(--s-3) var(--s-5); align-items: baseline; border-top: 1px solid var(--border); padding-top: var(--s-5); margin-bottom: var(--s-6); }
+@media (min-width: 52rem) { .sec-head { grid-template-columns: 3fr 9fr; } }
+/* the other opener, a bare label above the h2, gets the same gaps, so the h2 never sits on the figure below */
+section > .ve-label:has(+ h2) { margin-bottom: var(--s-3); }
+section > h2 { margin-bottom: var(--s-6); }
+h3 { font-size: var(--t-body); line-height: 1.3; font-weight: 600; }
+.eyebrow { display: flex; align-items: center; gap: var(--s-2); font: 600 var(--t-label) var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+.eyebrow::before { content: ''; width: 1.25rem; height: 2px; background: currentColor; }
+.ve-label { font: 500 var(--t-label) var(--font-mono); color: var(--text-dim); }
+.caps { text-transform: uppercase; letter-spacing: .08em; font-weight: 600; color: var(--text); }
+.lead { font-size: var(--t-lead); line-height: 1.5; color: var(--text-dim); max-width: 44ch; }
+.lead b { color: var(--text); font-weight: 600; }
+.meta { font: 500 var(--t-label) var(--font-mono); color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.unit { font-size: .5em; font-weight: 500; color: var(--text-dim); letter-spacing: 0; }
+code { font: .875em var(--font-mono); font-variant-ligatures: none; }
+/* prose by element, at zero specificity so a page's own rules win: the measure on a section's own text (a card or a table sets
+   its own), code blocks, bare lists, and the gaps between a section's blocks (text to text closer than a block, the line after
+   an h3 closest). The opener keeps its own gaps, so h2 gets none. */
+:where(main, section:not(.sources)) > :where(p, ul, ol) { max-width: 65ch; }
+:where(pre) { font: 500 var(--t-small)/1.55 var(--font-mono); font-variant-ligatures: none; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-4); overflow-x: auto; }
+:where(pre) code { font: inherit; }
+:where(main :is(ul, ol):not([class])) { padding-left: 1.25rem; display: grid; gap: var(--s-2); }
+:where(section:not(.sources) > * + :not(h2)) { margin-top: var(--s-5); }
+:where(section:not(.sources) > :is(p, ul, ol) + :is(p, ul, ol)) { margin-top: var(--s-3); }
+:where(section:not(.sources) > h3 + *) { margin-top: var(--s-2); }
+
+/* section nav for 4+ sections: a sticky bar before <main>, aligned to its column; the links alone scroll sideways on a phone, and
+   kit.js marks the section in view */
+.ve-toc { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: var(--s-4); padding: 0 max(var(--s-5), (100% - 64rem) / 2 + var(--s-5)); background: var(--bg); border-bottom: 1px solid var(--border); }
+.ve-toc > div { display: flex; flex: 1; gap: var(--s-1); min-width: 0; padding: var(--s-2) 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(90deg, #000 85%, transparent); }
+.ve-toc > div::-webkit-scrollbar { display: none; }
+.ve-toc a { font: 500 var(--t-label) var(--font-mono); color: var(--text-dim); text-decoration: none; padding: var(--s-2); border-radius: var(--r-1); white-space: nowrap; }
+.ve-toc a:hover { color: var(--text); }
+.ve-toc a[aria-current] { color: var(--text); background: var(--accent-dim); }
+.ve-toc .pos { font: 500 var(--t-label) var(--font-mono); color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+:where(body:has(> .ve-toc) main > *, body:has(> .ve-toc) main [id]) { scroll-margin-top: 4rem; }
+/* a.sub links an h3 subsection: the top bar leaves it out (its section is marked instead); data-layout="side" turns the bar into a
+   left column on a wide screen, where subsections show indented */
+.ve-toc a.sub { display: none; }
+@media screen and (min-width: 72rem) {
+  body:has(> .ve-toc[data-layout="side"]) main { margin-left: max(16rem, (100% - 64rem) / 2); max-width: min(64rem, 100% - 16rem); }
+  .ve-toc[data-layout="side"] { position: fixed; inset: 0 auto 0 0; width: 14rem; flex-direction: column; align-items: stretch; gap: var(--s-3); padding: var(--s-8) var(--s-4); border-bottom: 0; overflow-y: auto; }
+  .ve-toc[data-layout="side"] > div { flex: none; flex-direction: column; gap: 0; padding: 0; overflow: visible; mask-image: none; }
+  .ve-toc[data-layout="side"] a { padding: var(--s-1) var(--s-2); white-space: normal; }
+  .ve-toc[data-layout="side"] a.sub { display: block; padding-left: calc(var(--s-2) + 1.2em); }
+  .ve-toc[data-layout="side"] .pos { order: -1; padding: 0 var(--s-2); }
+}
+
+/* figure: the stage is a faint dot grid, so nodes read as objects placed on it */
+.frame { background: var(--stage), var(--bg); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-5); overflow-x: auto; }
+figcaption { font-size: var(--t-body); color: var(--text-dim); margin-top: var(--s-3); max-width: 65ch; }
+.fig-n { font: 600 var(--t-label) var(--font-mono); color: var(--text); margin-right: var(--s-2); }
+
+/* diagram kit (references/diagrams.md) */
+/* min-width keeps 14-unit labels >= 12px as rendered; narrow screens scroll the frame instead. kit/render.mjs sets --ve-min for a viewBox wider than 816. */
+.ve-svg { width: 100%; min-width: var(--ve-min, 700px); height: auto; display: block; font: 500 17px var(--font-body); }
+.ve-n .sh { fill: url(#ve-node); stroke: var(--border-bright); stroke-width: 1.5; filter: drop-shadow(0 6px 14px var(--lift)); transition: stroke var(--fast) var(--ease), opacity var(--med) var(--ease); }
+.ve-n .lid { fill: var(--node-top); }
+.ve-n.is-key .sh { fill: color-mix(in srgb, var(--accent) 11%, var(--surface)); stroke: var(--accent); stroke-width: 2; filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) var(--halo), transparent)); }
+.ve-n text { fill: var(--text); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.ve-n .sub { fill: var(--text-dim); font: 500 14px var(--font-mono); }
+.ve-n .gl { fill: none; stroke: var(--text-dim); stroke-width: 1.5; stroke-linejoin: round; }
+.ve-n .ve-kind { fill: var(--text-dim); font: 600 14px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; }
+.ve-n.is-key .gl { stroke: var(--accent); }
+.ve-e { fill: none; stroke: var(--text-dim); stroke-width: 1.75; marker-end: url(#ve-ah); }
+.ve-e.is-hot { stroke: var(--accent); stroke-width: 2.75; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 55%, transparent)); }
+.ve-e.is-async { stroke-dasharray: 6 5; }
+.ve-el { fill: var(--text-dim); font: 500 14px var(--font-mono); text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+.ve-el.l { text-anchor: end; } .ve-el.r { text-anchor: start; }
+/* a dashed boundary around a group, with a mono tag in its corner */
+.ve-bnd { fill: none; stroke: var(--border-bright); stroke-width: 1; stroke-dasharray: 6 5; }
+.ve-bnd-t { fill: var(--text-dim); font: 600 14px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; }
+/* a plain mono label on a drawing (a note, a count); .key and .risk color it */
+.ve-tag { fill: var(--text-dim); font: 500 14px var(--font-mono); }
+.ve-tag.key { fill: var(--accent); } .ve-tag.risk { fill: var(--risk); }
+/* a slot in a queue or worker pool; .is-on fills it (.on is the stepper's) */
+.ve-slot { fill: var(--surface); stroke: var(--border-bright); stroke-width: 1.25; }
+.ve-slot.is-on { fill: var(--accent-dim); stroke: var(--accent); stroke-width: 1.75; }
+/* chart axes and ticks, and their labels */
+.ve-axis { fill: none; stroke: var(--border-bright); stroke-width: 1; }
+.ve-axis-t { fill: var(--text-dim); font: 500 14px var(--font-mono); text-anchor: middle; font-variant-numeric: tabular-nums; }
+/* <ve-flow> on a page: its labels stay at 12 px or more, and a small drawing grows no more than 1.3× (kit/flow.mjs sets both) */
+.ve-svg.ve-flow { min-width: var(--min); max-width: var(--max); }
+/* flags on <ve-flow> parts: new, gone (an arrow also gets ✕) */
+.ve-n.is-new .sh { stroke: var(--ok); stroke-dasharray: 6 4; }
+.ve-n.is-gone .sh { stroke: var(--risk); stroke-dasharray: 3 4; opacity: .7; }
+.ve-n.is-gone text { text-decoration: line-through; }
+.ve-e.is-new { stroke: var(--ok); }
+.ve-e.is-gone { stroke: var(--risk); stroke-dasharray: 3 4; }
+/* a walked machine (references/machines.md): a state that can still reach a broken rule, the shortest way there, and the state
+   that breaks it; later rules win, so the breaking state stays red on the path */
+.ve-n.is-may-break .sh { stroke: var(--warn); } .ve-n.is-may-break:not(.is-key) .sh { fill: color-mix(in srgb, var(--warn) 10%, var(--surface)); }
+/* in a stepper the path lights only on its last step, the full picture; elsewhere it is always lit. :where() keeps the
+   condition from adding specificity, so .is-breaks below still wins and the breaking state stays red */
+.ve-n.is-bug-path:not(:where(.ve-steps:not(.is-full) *)) .sh, .ve-e.is-bug-path:not(:where(.ve-steps:not(.is-full) *)) { stroke: var(--accent); }
+.ve-n.is-breaks .sh, .ve-steps .ve-n.is-breaks.now > .sh { stroke: var(--risk); stroke-width: 2.5; stroke-dasharray: 6 3; }
+.ve-x { fill: var(--risk); font: 600 16px var(--font-mono); text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: var(--surface); stroke-width: 5px; }
+/* <ve-stack>: one bar split in proportion; labels under their segments */
+.ve-stack rect { fill: color-mix(in srgb, var(--text) 9%, var(--surface)); stroke: var(--border-bright); stroke-width: 1.5; }
+.ve-stack rect.hot { fill: var(--accent-dim); stroke: var(--accent); }
+.ve-stack text { fill: var(--text-dim); font: 500 14px var(--font-mono); text-anchor: middle; dominant-baseline: central; }
+
+/* numbered callouts and edge numbers (references/diagrams.md): .now fills the current one; .q keeps an edge number quiet until its step */
+.ve-co circle { fill: var(--surface); stroke: var(--accent); stroke-width: 1.75; }
+.ve-co text { fill: var(--accent); font: 600 14px var(--font-mono); text-anchor: middle; dominant-baseline: central; }
+.ve-co.now circle { fill: var(--accent); } .ve-co.now text { fill: var(--surface); }
+.ve-co.q circle { stroke: var(--border-bright); } .ve-co.q text { fill: var(--text-dim); }
+.ve-co.q.now circle { fill: var(--accent); stroke: var(--accent); } .ve-co.q.now text { fill: var(--surface); }
+
+/* dimension lines (references/diagrams.md) */
+.ve-dim path { fill: none; stroke-width: 1; } .ve-dim .ext { stroke: var(--border-bright); } .ve-dim .ln { stroke: var(--text-dim); }
+.ve-dim text { fill: var(--text); font: 500 14px var(--font-mono); text-anchor: middle; }
+.ve-dim.is-key .ln { stroke: var(--accent); } .ve-dim.is-key text { fill: var(--accent); }
+
+/* flow dots: they travel under the nodes, so a dot enters a box and leaves from the far side */
+[data-flow] { fill: none; stroke: none; }
+.ve-dots circle { fill: var(--text); }
+.ve-dots .hit { fill: var(--accent); filter: drop-shadow(0 0 4px var(--accent)); }
+.ve-steps:not(.is-full) .ve-dots { display: none; }
+
+/* linked highlighting: same data-ref lights up together */
+/* Dim shapes, never text below 4.5:1: unlit labels drop to --text-dim instead of fading. */
+.ve-ref { text-decoration: underline dotted var(--text-dim) 1px; text-underline-offset: .22em; border-radius: var(--r-1); transition: background var(--fast) var(--ease); }
+.ve-ref.is-lit { background: var(--accent-dim); text-decoration-color: var(--accent); }
+svg [data-ref] { transition: opacity var(--med) var(--ease); }
+svg.has-lit path[data-ref]:not(.is-lit), svg.has-lit g[data-ref]:not(.is-lit) .sh { opacity: .25; }
+svg.has-lit g[data-ref]:not(.is-lit) text, svg.has-lit text[data-ref]:not(.is-lit) { fill: var(--text-dim); }
+.ve-n.is-lit .sh { stroke: var(--accent); }
+.ve-e.is-lit { stroke: var(--accent); }
+.ve-el.is-lit { fill: var(--text); }
+.case.is-lit { border-color: var(--accent); }
+
+/* stepper / scene player */
+/* Future steps: shapes stay as a faint outline; their labels are hidden, not faded to an unreadable gray. */
+.ve-steps [data-s] { transition: opacity var(--slow) var(--ease), stroke-dashoffset var(--slow) var(--ease); }
+.ve-steps [data-s]:not(.on) { opacity: .15; }
+.ve-steps g[data-s]:not(.on) text, .ve-steps text[data-s]:not(.on) { opacity: 0; }
+.ve-steps path[pathLength][data-s] { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.ve-steps path[pathLength][data-s].on { stroke-dashoffset: 0; }
+.ve-steps .ve-n.now > .sh { stroke: var(--accent); }
+/* replay: the edges that fired light until the full picture, and each token runs its path once, after --d; edges and nodes still show the step without tokens */
+.ve-steps:not(.is-full) .ve-e.now { stroke: var(--accent); stroke-width: 2.75; }
+.ve-tok { fill: var(--accent); visibility: hidden; }
+.ve-steps:not(.is-still) .ve-tok.now { visibility: visible; animation: ve-run var(--dur, 900ms) ease-in-out var(--d, 0ms) both; }
+@keyframes ve-run { from { offset-distance: 0%; opacity: 0; } 10%, 75% { opacity: 1; } to { offset-distance: 100%; opacity: 0; } }
+/* a part that comes and goes (a queued job, a busy slot): shown only on the steps its data-s lists, arriving after --d */
+.ve-steps .ve-at { transition: opacity var(--med) var(--ease); }
+.ve-steps .ve-at:not(.now) { opacity: 0; }
+.ve-steps .ve-at.now { transition-delay: var(--d, 0ms); }
+/* a changing value: one text per step at one spot; the latest step's shows, swapped without a crossfade */
+/* zero-specificity parent, so a value inside a node, a dimension, or a stack keeps that part's own fill and font */
+:where(.ve-vals) text { fill: var(--text-dim); } :where(.ve-vals) .sub { font: 500 14px var(--font-mono); }
+.ve-steps .ve-vals text { transition: none; }
+.ve-vals text.on:has(~ text.on) { opacity: 0; }
+.ve-player { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-2) var(--s-3); margin-top: var(--s-4); }
+.ve-cap { grid-column: 1 / -1; list-style: none; padding: 0; min-height: 3.2em; }
+.ve-cap li::before { content: attr(data-n); font: 600 var(--t-label) var(--font-mono); color: var(--accent); margin-right: var(--s-3); font-variant-numeric: tabular-nums; }
+.ve-player input { accent-color: var(--accent); min-width: 0; }
+button { font: 500 var(--t-small) var(--font-mono); color: var(--text); background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: var(--s-2) var(--s-3); cursor: pointer; transition: border-color var(--fast) var(--ease); }
+button:hover, button:focus-visible { border-color: var(--accent); }
+
+/* KPI strip: one frame, cells split by hairlines, each number with its picture. Flex, so a wrapped last row stretches instead of leaving an empty gray cell. */
+.kpis { display: flex; flex-wrap: wrap; gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; }
+.kpi { flex: 1 1 14rem; background: var(--surface); padding: var(--s-5); display: grid; grid-template-rows: auto auto 1fr; gap: var(--s-3); min-width: 0; }
+.kpi .val { font: 600 2.75rem/1 var(--font-body); font-variant-numeric: tabular-nums; letter-spacing: -.04em; }
+.ve-waffle { align-self: end; width: 11rem; height: auto; font: 500 13px var(--font-mono); overflow: visible; }
+.ve-waffle text { fill: var(--text-dim); dominant-baseline: central; }
+.ann { fill: none; stroke: var(--text-dim); stroke-width: 1; }
+.ve-bars { align-self: end; width: 100%; max-width: 16rem; height: auto; font: 500 13px var(--font-mono); overflow: visible; }
+.ve-bars text { fill: var(--text-dim); dominant-baseline: central; }
+.ve-bars rect { fill: var(--border-bright); transform-box: fill-box; transform-origin: left; transition: transform 900ms var(--ease) 150ms; }
+.ve-bars .hot { fill: var(--accent); }
+.ve-bars .hot + text { fill: var(--text); }
+
+/* small multiples: one mini diagram per case; the changed part takes the case's status color */
+.cases { display: grid; grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr)); gap: var(--s-4); }
+.case { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-4); display: grid; gap: var(--s-3); align-content: start; transition: border-color var(--fast) var(--ease); }
+.case[data-st=ok] { --st: var(--ok); } .case[data-st=warn] { --st: var(--warn); } .case[data-st=risk] { --st: var(--risk); }
+.ve-mini { width: 100%; height: auto; font: 600 15px var(--font-body); }
+.ve-mini .ve-n .sh { filter: none; }
+/* a .cases column is never under 14.5rem, so a mini is ≥ 211 px and 14 units render ≥ 12.3 px */
+.ve-mini .ve-n .sub { font-size: 14px; }
+.ve-mini .is-st.ve-e { stroke: var(--st); stroke-width: 2.75; }
+.ve-mini .is-st .sh { stroke: var(--st); stroke-width: 2; }
+.ve-mini .is-st .sub { fill: var(--st); }
+.ve-mini .is-off { stroke-dasharray: 5 4; }
+.ve-mini .ve-e.is-off { opacity: .35; }
+
+/* chips */
+.chip { display: inline-flex; align-items: center; gap: var(--s-2); font: 600 var(--t-label) var(--font-mono); padding: 2px var(--s-2); border: 1px solid currentColor; border-radius: var(--r-1); white-space: nowrap; justify-self: start; }
+.chip::before { content: ''; width: .5rem; height: .5rem; background: currentColor; }
+.chip.ok { color: var(--ok); } .chip.ok::before { border-radius: 50%; }
+.chip.warn { color: var(--warn); } .chip.warn::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.chip.risk { color: var(--risk); }
+
+/* a table: a scroll frame, the header in the label style, row rules only; .num cells are right-aligned numbers */
+.ve-table { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-2); }
+.ve-table table { border-collapse: collapse; width: 100%; font-size: var(--t-body); font-variant-numeric: tabular-nums; }
+.ve-table th, .ve-table td { padding: var(--s-3) var(--s-4); text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+.ve-table thead th { background: var(--surface); font: 600 var(--t-label)/1.3 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.ve-table tbody th { font-weight: 600; }
+.ve-table tbody tr:last-child > * { border-bottom: 0; }
+.ve-table .num { text-align: right; font-family: var(--font-mono); }
+.ve-table td small { display: block; color: var(--text-dim); font-size: var(--t-small); }
+
+details { border-top: 1px solid var(--border); padding-top: var(--s-4); color: var(--text-dim); font-size: var(--t-body); }
+summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bottom: var(--s-2); }
+/* sources stay visible: readers check them without hunting for a toggle */
+.sources { border-top: 1px solid var(--border); padding-top: var(--s-4); display: grid; gap: var(--s-2); }
+
+/* entrance: blocks rise in once; bars grow as their block arrives (JS adds .js-motion only when motion is allowed) */
+.js-motion main > * { transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease); }
+.js-motion main > :not(.in) { opacity: 0; transform: translateY(1rem); }
+.js-motion main > :not(.in) .ve-bars rect { transform: scaleX(0); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .ve-tok { display: none; } }
+
+@media print {
+  /* Print uses the register's light foregrounds on white, every step fully drawn, and no effects. */
+  :where(:root) { --bg: #fff; --surface: #fff; --border: #dfe3e0; --border-bright: #888e8b; --text: #121614; --text-dim: #545e59; --accent: #955700; --ok: #1c7443; --warn: #7a5e00; --risk: #b0341e; --info: #1a6890; --node-top: #fff; }
+  :where(:root[data-register="blueprint"]) { --border: #d6e0ea; --border-bright: #818f9e; --text: #0f1a26; --text-dim: #4d6074; --accent: #a34700; --warn: #776300; --info: #145f99; }
+  :where(:root[data-register="paper"]) { --border: #e3e3dc; --border-bright: #8e8e8a; --text: #17191c; --text-dim: #575c63; --accent: #2c4cd0; --ok: #1d7443; --warn: #836000; --risk: #b3301d; --info: #1b6a94; }
+  :where(:root[data-register="editorial"]) { --border: #e2e0da; --border-bright: #8c8a85; --text: #111111; --text-dim: #5a5853; --accent: #cc3418; --ok: #1d7443; --warn: #836000; --risk: #a01d48; --info: #1b6a94; }
+  .ve-player button, .ve-player input, .ve-dots { display: none; }
+  .ve-toc { display: none; }
+  .frame { overflow: visible; background: #fff; } .ve-svg, .ve-svg.ve-flow { min-width: 0; }
+  .frame, .case, .kpi { break-inside: avoid; } h2 { break-after: avoid; }
+  svg * { filter: none !important; }
+  .js-motion main > * { opacity: 1 !important; transform: none !important; }
+  .js-motion .ve-bars rect { transform: none !important; }
+  .ve-steps [data-s]:not(.on), .ve-steps g[data-s]:not(.on) text, .ve-steps text[data-s]:not(.on) { opacity: 1; }
+  .ve-steps .ve-at:not(.now) { opacity: 0; }
+  .ve-steps path[pathLength][data-s] { stroke-dashoffset: 0; }
+  .ve-tok, .ve-vals text:not(:last-child) { display: none; }
+}
+</style>
+<style>
+  :root {
+    --accent: #0f62fe;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --accent: #5294ff;
+    }
+  }
+  .seg-fill-ok { fill: color-mix(in srgb, var(--ok) 18%, var(--surface)); stroke: var(--ok); stroke-width: 1.5; }
+  .seg-fill-warn { fill: color-mix(in srgb, var(--warn) 18%, var(--surface)); stroke: var(--warn); stroke-width: 1.5; }
+  .seg-fill-risk { fill: color-mix(in srgb, var(--risk) 18%, var(--surface)); stroke: var(--risk); stroke-width: 2; stroke-dasharray: 6 4; }
+  .seg-fill-accent { fill: color-mix(in srgb, var(--accent) 16%, var(--surface)); stroke: var(--accent); stroke-width: 1.5; }
+  .seg-fill-muted { fill: var(--surface); stroke: var(--border-bright); stroke-width: 1.25; }
+  .slot-zero { fill: var(--surface); stroke: var(--border-bright); stroke-width: 1.25; }
+  .slot-crash { fill: color-mix(in srgb, var(--risk) 20%, var(--surface)); stroke: var(--risk); stroke-width: 2.25; }
+  .slot-alloc { fill: color-mix(in srgb, var(--accent) 18%, var(--surface)); stroke: var(--accent); stroke-width: 2; }
+  .svg-lbl { fill: var(--text); font-size: 14px; font-weight: 600; }
+  .svg-sub { fill: var(--text-dim); font-size: 14px; }
+  .svg-mono { fill: var(--text); font-family: var(--mono); font-size: 14px; }
+  .svg-mono-dim { fill: var(--text-dim); font-family: var(--mono); font-size: 14px; }
+  .svg-risk { fill: var(--risk); font-size: 14px; font-weight: 700; }
+  .svg-warn { fill: var(--warn); font-size: 14px; font-weight: 700; }
+  .svg-ok { fill: var(--ok); font-size: 14px; font-weight: 700; }
+  .svg-accent { fill: var(--accent); font-size: 14px; font-weight: 700; }
+  .toggle-bar { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-bottom: var(--s-3); align-items: center; }
+  .toggle-bar button {
+    font: inherit;
+    font-size: var(--t-small);
+    padding: var(--s-1) var(--s-3);
+    border-radius: var(--r-1);
+    border: 1px solid var(--border-bright);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+  }
+  .toggle-bar button[aria-pressed="true"] {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  figure[data-view="before"] .only-after,
+  figure[data-view="before"] .only-skip { display: none; }
+  figure[data-view="after"] .only-before,
+  figure[data-view="after"] .only-skip { display: none; }
+  figure[data-view="skip"] .only-before,
+  figure[data-view="skip"] .only-after { display: none; }
+  .callout-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--s-4); margin-top: var(--s-4); }
+  .note-card { background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-2); padding: var(--s-4); }
+  .note-card h3 { margin: var(--s-2) 0 var(--s-2); font-size: 1rem; }
+  .note-card p { margin: 0; font-size: var(--t-small); color: var(--text-dim); line-height: 1.6; }
+  .note-card b { color: var(--text); }
+  .ve-code {
+    background: var(--surface);
+    border: 1px solid var(--border-bright);
+    border-radius: var(--r-2);
+    padding: var(--s-4);
+    font-family: var(--mono);
+    font-size: var(--t-small);
+    overflow-x: auto;
+    line-height: 1.55;
+    margin: var(--s-4) 0;
+  }
+  .sources code { overflow-wrap: anywhere; }
+  .sources ul { list-style: none; padding-left: 0; display: grid; gap: var(--s-2); }
+</style>
+</head>
+<body>
+<nav data-explainer-home aria-label="返回目录" style="max-width:1556px;margin:16px auto;padding:0 28px;font:13px/1.6 system-ui"><a href="../?category=code" style="color:inherit">← 代码讲解目录</a></nav>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ve-ah" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+    <linearGradient id="ve-node" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--node-top)"/><stop offset="1" style="stop-color:var(--surface)"/></linearGradient>
+    <pattern id="ve-w-on" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="8" height="8" rx="1.5" style="fill:var(--accent)"/></pattern>
+    <pattern id="ve-w-off" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="1.5" y="1.5" width="7" height="7" rx="1.5" style="fill:none;stroke:var(--text-dim)"/></pattern>
+  </defs>
+</svg>
+<nav class="ve-toc" aria-label="章节导航">
+  <div>
+    <a href="#sec-overview">同源根因</a>
+    <a href="#sec-gap">断层与空页</a>
+    <a href="#sec-modes">三模式对比</a>
+    <a href="#sec-fix">修复方案</a>
+    <a href="#sec-apc-trap">APC总开关暗坑</a>
+    <a href="#sec-main-ssd">最新Main与SSD</a>
+  </div>
+  <span class="pos"></span>
+</nav>
+<main>
+  <header id="sec-overview">
+    <p class="eyebrow">vLLM-Ascend · Layerwise Offload · KV Pool</p>
+    <h1>复用层的回搬长度必须覆盖调度器跳过的长度</h1>
+    <p class="lead"><code>gva.py:580</code> 状态页越界报错与 <b>GLM 5.3</b> 静默精度错误源自同一条被打破的系统不变量：<b>开启显存复用后，本地 APC 命中超过了外部 KV Pool 实际可恢复长度</b>。</p>
+    <p class="meta">vllm-ascend upstream/main (b917fb47ae) · vllm v1 · Memcache Layerwise GVA</p>
+  </header>
+
+  <div class="kpis">
+    <div class="kpi">
+      <span class="ve-label">gva.py:580 缺失区间</span>
+      <span class="val"><span data-count="1024">1024</span><span class="unit">tok</span></span>
+      <span class="ve-label">本地 14848 vs Pool 13824</span>
+    </div>
+    <div class="kpi">
+      <span class="ve-label">GLM 5.3 脏读区间</span>
+      <span class="val"><span data-count="4096">4096</span><span class="unit">tok</span></span>
+      <span class="ve-label">本地 16K vs 淘汰后 12K</span>
+    </div>
+    <div class="kpi">
+      <span class="ve-label">本地/Pool 粒度倍率</span>
+      <span class="val"><span data-count="9">9</span><span class="unit">×</span></span>
+      <span class="ve-label">Hash 128 vs 整块 1152</span>
+    </div>
+    <div class="kpi">
+      <span class="ve-label">核心铁律</span>
+      <span class="val">Pool ≥ APC</span>
+      <span class="ve-label">复用层跳过区间必可重建</span>
+    </div>
+  </div>
+
+  <figure id="fig-root">
+    <div class="frame">
+      <svg class="ve-svg" viewBox="0 0 880 320" aria-label="两个问题共享同一根因的因果全景图" role="img" style="--ve-min: 755px">
+        <rect class="ve-bnd" x="18" y="18" width="234" height="284" rx="8"/>
+        <text class="ve-bnd-t" x="30" y="38">两类不同诱因</text>
+        <rect class="ve-bnd" x="292" y="18" width="296" height="284" rx="8"/>
+        <text class="ve-bnd-t" x="304" y="38">同一个被打破的不变量</text>
+        <rect class="ve-bnd" x="628" y="18" width="234" height="284" rx="8"/>
+        <text class="ve-bnd-t" x="640" y="38">两种不同外在后果</text>
+
+        <path class="ve-e" d="M236 105 H280 V142 H310"/>
+        <path class="ve-e" d="M236 225 H280 V182 H310"/>
+        <path class="ve-e is-hot" d="M570 142 H600 V105 H644"/>
+        <path class="ve-e is-hot" d="M570 182 H600 V225 H644"/>
+
+        <g class="ve-n" data-ref="partial">
+          <rect class="sh" x="34" y="64" width="202" height="82" rx="6"/>
+          <text class="ve-kind" x="135" y="84">静态必现 · 粒度差异</text>
+          <text x="135" y="106">本地 128 vs 池 1152</text>
+          <text class="sub" x="135" y="128">APC 14848 &gt; Pool 13824</text>
+        </g>
+
+        <g class="ve-n" data-ref="evict">
+          <rect class="sh" x="34" y="184" width="202" height="82" rx="6"/>
+          <text class="ve-kind" x="135" y="204">动态触发 · 池子淘汰</text>
+          <text x="135" y="226">查询前 Memcache 踢尾</text>
+          <text class="sub" x="135" y="248">APC 16K &gt; Pool 12K</text>
+        </g>
+
+        <g class="ve-n is-key" data-ref="invariant">
+          <rect class="sh" x="310" y="88" width="260" height="148" rx="8"/>
+          <text class="ve-kind" x="440" y="112">Layerwise 显存复用断层</text>
+          <text x="440" y="138">APC 命中 &gt; Pool 命中</text>
+          <text class="sub" x="440" y="164">调度器按 APC 跳过计算</text>
+          <text class="sub" x="440" y="186">Worker 仅按 Pool 回搬</text>
+          <text class="svg-risk" x="440" y="214" text-anchor="middle">差值区：不重算 · 显存脏 · 不回搬</text>
+        </g>
+
+        <g class="ve-n" data-ref="partial">
+          <rect class="sh" x="644" y="64" width="202" height="82" rx="6"/>
+          <text class="ve-kind" x="745" y="84">Recurrent 状态页</text>
+          <text x="745" y="106">gva.py:580 抛异常</text>
+          <text class="sub" x="745" y="128">页 11 为 0 · 幸运拦截</text>
+        </g>
+
+        <g class="ve-n" data-ref="evict">
+          <rect class="sh" x="644" y="184" width="202" height="82" rx="6"/>
+          <text class="ve-kind" x="745" y="204">Attention / Indexer</text>
+          <text x="745" y="226">GLM 5.3 静默精度错</text>
+          <text class="sub" x="745" y="248">页存在但装脏 KV · 无报错</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fig-n">Fig. 1</span>两起线上问题诱因与表现各异，但本质均由 Layerwise Offload 下“本地 APC 命中长于外部 KV Pool 可恢复长度”引起。</figcaption>
+  </figure>
+
+  <section id="sec-gap">
+    <div class="sec-head">
+      <p class="ve-label caps">知识点 1</p>
+      <h2>为什么 gva.py:580 踩空报错，且不能直接跳过校验</h2>
+    </div>
+    <p>在 <code>block_size = 1152</code>、<code>hash_block_size = 128</code> 的混合模型配置下，长度为 14912（处理到 14911）的请求第二次到达时，本地 APC 支持半块命中停在 <code>14848</code>（页 12），而 Layerwise KV Pool 跨请求只按 1152 整块存取停在 <code>13824</code>（页 11）。</p>
+    <p>Recurrent 状态像滚雪球，调度器只在命中终点（页 12）分配有效物理页，将页 0–11 全填为 <code>0</code>。当 GVA 试图把 Pool 命中的前 13824 回写到页 11 时，撞上 <code>block_ids[11] == 0</code> 立即抛出 <code>ValueError</code>。</p>
+
+    <figure id="fig-timeline">
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 356" aria-label="14911 token 请求下调度器、独立层、复用层与物理状态页的错位示意" role="img" style="--ve-min: 755px">
+          <text class="svg-mono-dim" x="150" y="30">0</text>
+          <text class="svg-mono-dim" x="515" y="30" text-anchor="middle">13824 (页11末)</text>
+          <text class="svg-mono-dim" x="745" y="30" text-anchor="middle">14848 (页12内)</text>
+          <text class="svg-mono-dim" x="850" y="30" text-anchor="end">14911</text>
+
+          <text class="svg-lbl" x="24" y="64">调度器账本</text>
+          <text class="svg-sub" x="24" y="82">128 粒度命中</text>
+          <rect class="seg-fill-accent" x="150" y="44" width="595" height="44" rx="5"/>
+          <text class="svg-lbl" x="447" y="71" text-anchor="middle">本地 HBM 逻辑命中 14848（跳过计算）</text>
+          <rect class="seg-fill-muted" x="752" y="44" width="98" height="44" rx="5"/>
+          <text class="svg-mono" x="801" y="71" text-anchor="middle">新算 63</text>
+
+          <text class="svg-lbl" x="24" y="124">独立层</text>
+          <text class="svg-sub" x="24" y="142">独占 HBM</text>
+          <rect class="seg-fill-ok" x="150" y="104" width="595" height="44" rx="5"/>
+          <text class="svg-lbl" x="447" y="131" text-anchor="middle">HBM 物理驻留完好（直接 CoW 复用 14848）</text>
+          <rect class="seg-fill-muted" x="752" y="104" width="98" height="44" rx="5"/>
+          <text class="svg-mono" x="801" y="131" text-anchor="middle">新算 63</text>
+
+          <text class="svg-lbl" x="24" y="184">复用层</text>
+          <text class="svg-sub" x="24" y="202">共享 Buffer</text>
+          <rect class="seg-fill-warn" x="150" y="164" width="365" height="44" rx="5"/>
+          <text class="svg-lbl" x="332" y="191" text-anchor="middle">KV Pool 从 0 回搬 13824（12 整块）</text>
+          <rect class="seg-fill-risk" x="522" y="164" width="223" height="44" rx="5"/>
+          <text class="svg-risk" x="633" y="191" text-anchor="middle">缺失 1024 tokens</text>
+          <rect class="seg-fill-muted" x="752" y="164" width="98" height="44" rx="5"/>
+          <text class="svg-mono" x="801" y="191" text-anchor="middle">新算 63</text>
+
+          <g class="ve-dim is-key">
+            <path class="ext" d="M522 212 V236 M745 212 V236"/>
+            <path class="ln" d="M522 230 H745 M518 234 l8-8 M741 234 l8-8"/>
+            <text x="633" y="224">1024 tok 真空断层</text>
+          </g>
+
+          <text class="svg-lbl" x="24" y="286">Recurrent</text>
+          <text class="svg-sub" x="24" y="304">状态页表</text>
+          <rect class="slot-zero" x="150" y="260" width="84" height="54" rx="5"/>
+          <text class="svg-mono-dim" x="192" y="282" text-anchor="middle">页 0</text>
+          <text class="svg-mono-dim" x="192" y="303" text-anchor="middle">id = 0</text>
+
+          <rect class="slot-zero" x="244" y="260" width="76" height="54" rx="5"/>
+          <text class="svg-mono-dim" x="282" y="292" text-anchor="middle">…</text>
+
+          <rect class="slot-zero" x="330" y="260" width="90" height="54" rx="5"/>
+          <text class="svg-mono-dim" x="375" y="282" text-anchor="middle">页 10</text>
+          <text class="svg-mono-dim" x="375" y="303" text-anchor="middle">id = 0</text>
+
+          <rect class="slot-crash" x="430" y="260" width="140" height="54" rx="5"/>
+          <text class="svg-risk" x="500" y="282" text-anchor="middle">页 11 · 空页</text>
+          <text class="svg-risk" x="500" y="303" text-anchor="middle">id = 0 (崩溃点)</text>
+
+          <rect class="slot-alloc" x="580" y="260" width="144" height="54" rx="5"/>
+          <text class="svg-accent" x="652" y="282" text-anchor="middle">页 12 · 本地分配</text>
+          <text class="svg-mono" x="652" y="303" text-anchor="middle">id = 41</text>
+
+          <rect class="slot-zero" x="734" y="260" width="116" height="54" rx="5"/>
+          <text class="svg-mono-dim" x="792" y="282" text-anchor="middle">页 13</text>
+          <text class="svg-mono-dim" x="792" y="303" text-anchor="middle">id = 40</text>
+
+          <text class="svg-risk" x="568" y="338" text-anchor="end">↑ GVA 写页 11 → ValueError</text>
+          <text class="svg-accent" x="582" y="338" text-anchor="start">↑ 调度器按 14848 分在页 12</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">Fig. 2</span>强行删除 ValueError 会让复用层带着丢失 1024 token 的递推状态继续计算末尾 63 token，演变为静默精度崩坏。</figcaption>
+    </figure>
+
+    <div class="callout-grid">
+      <div class="note-card">
+        <span class="chip warn">为何私有快照救不了</span>
+        <h3>Partial Snapshot 绑定了 req_id</h3>
+        <p>代码中确有半块恢复逻辑（<code>gva.py:542</code>），但仅在 <code>layerwise_previous_step=True</code> 时启用，且 Key 绑定了 <b>request.req_id</b>，只服务于同一请求跨 Chunk / Step 接力，新请求无法复用旧请求的私有尾块。</p>
+      </div>
+      <div class="note-card">
+        <span class="chip risk">GLM 5.3 的两条淘汰路径</span>
+        <h3>查询前淘汰最致命</h3>
+        <p>若 Memcache 在 <b>Prefix 查询前</b>淘汰末尾 4K，Worker 只对前 12K 加租回搬，后 4K 留在共享 Buffer 的脏数据不会被加租保护拦截；若在 <b>查询后、加租前</b>淘汰，则因后 4K 已进回搬计划而触发加租失败保护。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="sec-modes">
+    <div class="sec-head">
+      <p class="ve-label caps">知识点 2</p>
+      <h2>只有 Layerwise Offload 会踩坑，因为 HBM 与 Pool 变成了替代关系</h2>
+    </div>
+    <p>vLLM 调度器与 Connector 的现有契约是“单向只加不减”：先查本地 HBM APC，再问外部 Pool 能多补多少（<code>ext = max(0, pool_hit − local_hit)</code>）。该契约默认本地 HBM 命中的数据物理上完好无损，而 Layerwise Offload 打破了这个前提。</p>
+
+    <figure id="fig-modes">
+      <div class="cases">
+        <div class="case" data-st="ok">
+          <span class="chip ok">增补关系 · 安全</span>
+          <h3>1. Bulk（整块传输）</h3>
+          <svg class="ve-mini" viewBox="0 0 260 132" aria-label="Bulk 模式下 HBM 独占，无需 Pool 回搬前 16K" role="img">
+            <text class="svg-mono-dim" x="14" y="22">0</text>
+            <text class="svg-mono-dim" x="150" y="22" text-anchor="middle">12K</text>
+            <text class="svg-mono-dim" x="210" y="22" text-anchor="middle">16K</text>
+            <rect class="seg-fill-ok" x="14" y="34" width="196" height="36" rx="4"/>
+            <text class="svg-lbl" x="112" y="57" text-anchor="middle">全层直读本地 HBM</text>
+            <rect class="seg-fill-muted" x="216" y="34" width="30" height="36" rx="4"/>
+            <text class="svg-sub" x="231" y="57" text-anchor="middle">算</text>
+            <text class="svg-sub" x="14" y="96">独占 HBM · skip = APC</text>
+            <text class="svg-ok" x="14" y="118">need_alloc=0 → 0 搬运</text>
+          </svg>
+        </div>
+
+        <div class="case" data-st="ok">
+          <span class="chip ok">增补关系 · 安全</span>
+          <h3>2. Layerwise（非 Offload）</h3>
+          <svg class="ve-mini" viewBox="0 0 260 132" aria-label="非 Offload Layerwise 模式下每层独占 HBM，load_start 跳过 APC" role="img">
+            <text class="svg-mono-dim" x="14" y="22">0</text>
+            <text class="svg-mono-dim" x="150" y="22" text-anchor="middle">12K</text>
+            <text class="svg-mono-dim" x="210" y="22" text-anchor="middle">16K</text>
+            <rect class="seg-fill-ok" x="14" y="34" width="196" height="36" rx="4"/>
+            <text class="svg-lbl" x="112" y="57" text-anchor="middle">全层直读本地 HBM</text>
+            <rect class="seg-fill-muted" x="216" y="34" width="30" height="36" rx="4"/>
+            <text class="svg-sub" x="231" y="57" text-anchor="middle">算</text>
+            <text class="svg-sub" x="14" y="96">独占 HBM · load_start = APC</text>
+            <text class="svg-ok" x="14" y="118">reuses_buffer=False → 0 搬运</text>
+          </svg>
+        </div>
+
+        <div class="case" data-st="risk">
+          <span class="chip risk">替代关系 · 断层</span>
+          <h3>3. Layerwise Offload</h3>
+          <svg class="ve-mini" viewBox="0 0 260 132" aria-label="Layerwise Offload 模式下复用层从 0 回搬 12K，导致 12K 到 16K 缺失" role="img">
+            <text class="svg-mono-dim" x="14" y="22">0</text>
+            <text class="svg-mono-dim" x="142" y="22" text-anchor="middle">12K</text>
+            <text class="svg-mono-dim" x="210" y="22" text-anchor="middle">16K</text>
+            <rect class="seg-fill-warn" x="14" y="34" width="128" height="36" rx="4"/>
+            <text class="svg-lbl" x="78" y="57" text-anchor="middle">Pool 搬 12K</text>
+            <rect class="seg-fill-risk" x="146" y="34" width="64" height="36" rx="4"/>
+            <text class="svg-risk" x="178" y="57" text-anchor="middle">缺 4K</text>
+            <rect class="seg-fill-muted" x="216" y="34" width="30" height="36" rx="4"/>
+            <text class="svg-sub" x="231" y="57" text-anchor="middle">算</text>
+            <text class="svg-sub" x="14" y="96">复用 HBM · load_start = 0</text>
+            <text class="svg-risk" x="14" y="118">调度跳过 16K，复用层只回 12K</text>
+          </svg>
+        </div>
+      </div>
+      <figcaption><span class="fig-n">Fig. 3</span>相同场景（本地 APC 16K、Pool 12K）下，前两种模式全层独占 HBM 无需回搬；只有 Layerwise Offload 必须靠 Pool 从 0 重建，从而暴露出 4K 断层。</figcaption>
+    </figure>
+
+    <div class="ve-table">
+      <table>
+        <thead>
+          <tr>
+            <th>维度</th>
+            <th>Bulk（整块）</th>
+            <th>Layerwise（非 Offload）</th>
+            <th>Layerwise Offload</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>HBM 显存归属</td>
+            <td>每层独占，物理驻留</td>
+            <td>每层独占（<code>reuses_buffer=False</code>）</td>
+            <td>复用层共享 Buffer（<code>reuses_buffer=True</code>）</td>
+          </tr>
+          <tr>
+            <td>查池起点 <code>skip_tokens</code></td>
+            <td>跳过 <code>hbm_hit_tokens</code></td>
+            <td><code>num_computed_tokens</code></td>
+            <td><code>0</code>（强制重查全前缀）</td>
+          </tr>
+          <tr>
+            <td>Worker 回搬起点</td>
+            <td>本地命中之后（增量 ≤ 0 不搬）</td>
+            <td><code>vllm_cached // block_size</code>（增量 ≤ 0 不搬）</td>
+            <td><code>0</code>（无论是否新分块均从 0 回搬）</td>
+          </tr>
+          <tr>
+            <td>跨请求半块命中</td>
+            <td>支持（<code>enable_partial_hash_hits=True</code>）</td>
+            <td>关闭，但本地 HBM 自己保底</td>
+            <td>关闭，且复用层 HBM 已被覆盖</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="sec-fix">
+    <div class="sec-head">
+      <p class="ve-label caps">知识点 3</p>
+      <h2>两种治本方案：Pool 先定上限 vs 跳过本地 APC 查找</h2>
+    </div>
+    <p>不能仅在事后调用 <code>truncate_computed_blocks()</code> 切片截断：对 Mamba 模型，把 <code>[0, …, 0(页11), 41(页12)]</code> 切掉页 12 后，页 11 依然是 <code>0</code>。正确做法均须保持全局 <code>enable_prefix_caching=True</code>，并复用 vLLM 既有的 <code>max_cache_hit_length</code> 通道，提供两种可选落地方案：</p>
+    <ul>
+      <li><b>方案 A（Pool 先定上限 · 性能最优）</b>：先查 Pool 得到整块硬上限 <code>pool_hit</code>，再带着 <code>bound = pool_hit</code> 查本地 APC，独立层继续零拷贝复用 HBM。</li>
+      <li><b>方案 B（跳过本地 APC 查找 · 改动极简）</b>：保持 <code>enable_prefix_caching=True</code> 不变，仅在调度器查本地前缀时，针对 <code>layerwise_offload</code> 直接跳过本地查找（等价于 <code>max_local_cache_hit()</code> 直接返回 <code>0</code>），让本地命中归零、完全走外部 Pool 命中。</li>
+    </ul>
+
+    <figure id="fig-fix" data-view="skip">
+      <div class="toggle-bar" role="group" aria-label="切换改造前后与方案流程">
+        <button type="button" data-set-view="before" aria-pressed="false">改造前：单向只加不减（有漏洞）</button>
+        <button type="button" data-set-view="after" aria-pressed="false">方案 A：Pool 先定上限（最优性能）</button>
+        <button type="button" data-set-view="skip" aria-pressed="true">方案 B：Offload 跳过本地查找（极简闭环）</button>
+      </div>
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 280" aria-label="前缀缓存命中逻辑改造前、方案 A 与方案 B 流程图对比" role="img" style="--ve-min: 755px">
+          <g class="only-before">
+            <path class="ve-e" d="M204 128 H236"/>
+            <path class="ve-e" d="M420 128 H452"/>
+            <path class="ve-e is-hot" d="M636 128 H668"/>
+
+            <g class="ve-n">
+              <rect class="sh" x="20" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="112" y="94">① 无上限查本地</text>
+              <text x="112" y="122">本地 APC 命中</text>
+              <text class="sub" x="112" y="148">14848 或 16K</text>
+              <text class="sub" x="112" y="168">无视 Pool 实际存量</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="236" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="328" y="94">② 只回传正增量</text>
+              <text x="328" y="122">Pool 查得更短</text>
+              <text class="sub" x="328" y="148">13824 或 12K</text>
+              <text class="sub" x="328" y="168">返回 ext = 0</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="452" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="544" y="94">③ 调度仲裁失真</text>
+              <text x="544" y="122">保留全部本地命中</text>
+              <text class="sub" x="544" y="148">跳过 14848 / 16K</text>
+              <text class="sub" x="544" y="168">Mamba 页 11 为 0</text>
+            </g>
+
+            <g class="ve-n is-key">
+              <rect class="sh" x="668" y="72" width="192" height="112" rx="6"/>
+              <text class="ve-kind" x="764" y="94">④ Worker 回搬</text>
+              <text x="764" y="122">只搬 Pool 长度</text>
+              <text class="svg-risk" x="764" y="152" text-anchor="middle">报错 / 读脏数据</text>
+            </g>
+
+            <text class="svg-risk" x="440" y="236" text-anchor="middle">漏洞根因：Connector 无法把“外部可恢复长度变短”反馈给调度器扣减本地命中</text>
+          </g>
+
+          <g class="only-after">
+            <path class="ve-e is-hot" d="M204 128 H236"/>
+            <path class="ve-e is-hot" d="M420 128 H452"/>
+            <path class="ve-e" d="M636 128 H668"/>
+
+            <g class="ve-n is-key">
+              <rect class="sh" x="20" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="112" y="94">① 先查 Pool 定上限</text>
+              <text x="112" y="122">从 0 查得 pool_hit</text>
+              <text class="sub" x="112" y="148">整块对齐 13824 / 12K</text>
+              <text class="sub" x="112" y="168">缓存结果 · 零重复查表</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="236" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="328" y="94">② 带上限查本地 APC</text>
+              <text x="328" y="122">bound = pool_hit</text>
+              <text class="sub" x="328" y="148">local_hit ≤ pool_hit</text>
+              <text class="sub" x="328" y="168">独立层仍复用 HBM</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="452" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="544" y="94">③ 增量补齐分页</text>
+              <text x="544" y="122">ext = pool − local</text>
+              <text class="sub" x="544" y="148">总命中恒等于 pool_hit</text>
+              <text class="sub" x="544" y="168">Mamba 页 11 必分配</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="668" y="72" width="192" height="112" rx="6"/>
+              <text class="ve-kind" x="764" y="94">④ 回搬 + 强校验</text>
+              <text x="764" y="122">0 → pool_hit 全覆盖</text>
+              <text class="svg-ok" x="764" y="152" text-anchor="middle">差值区老实重算</text>
+            </g>
+
+            <text class="svg-ok" x="440" y="236" text-anchor="middle">数学闭环：pool_hit 整块对齐且 local_hit ≤ pool_hit，兼顾独立层零拷贝复用</text>
+          </g>
+
+          <g class="only-skip">
+            <path class="ve-e is-hot" d="M204 128 H236"/>
+            <path class="ve-e is-hot" d="M420 128 H452"/>
+            <path class="ve-e" d="M636 128 H668"/>
+
+            <g class="ve-n is-key">
+              <rect class="sh" x="20" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="112" y="94">① 跳过本地查找</text>
+              <text x="112" y="122">bound = 0（归零）</text>
+              <text class="sub" x="112" y="148">全局 APC 保持 True</text>
+              <text class="sub" x="112" y="168">Mamba 块表协议无损</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="236" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="328" y="94">② 全权查外部 Pool</text>
+              <text x="328" y="122">从 0 查得 pool_hit</text>
+              <text class="sub" x="328" y="148">13824 或 12K</text>
+              <text class="sub" x="328" y="168">无需缓存查表结果</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="452" y="72" width="184" height="112" rx="6"/>
+              <text class="ve-kind" x="544" y="94">③ 全量走外部命中</text>
+              <text x="544" y="122">ext = pool_hit</text>
+              <text class="sub" x="544" y="148">vllm_cached = 0</text>
+              <text class="sub" x="544" y="168">Mamba 页 11 必分配</text>
+            </g>
+
+            <g class="ve-n">
+              <rect class="sh" x="668" y="72" width="192" height="112" rx="6"/>
+              <text class="ve-kind" x="764" y="94">④ 全层从 0 回搬</text>
+              <text x="764" y="122">0 → pool_hit 全覆盖</text>
+              <text class="svg-warn" x="764" y="152" text-anchor="middle">独立层多 1 次 G2L</text>
+            </g>
+
+            <text class="svg-accent" x="440" y="236" text-anchor="middle">极简闭环：几行代码同时根治两问题且有效命中率无损；唯一代价是独立层多一次 G2L 回搬</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">Fig. 4</span>通过切换按钮可对比改造前、方案 A（Pool 先定上限）与方案 B（保留全局 <code>enable_prefix_caching=True</code>，仅跳过本地 APC 命中）的执行路径。</figcaption>
+    </figure>
+
+    <figure id="fig-cost">
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 278" aria-label="方案 A 与方案 B 在独立层与复用层上的 G2L 回搬带宽代价对比图" role="img" style="--ve-min: 755px">
+          <rect class="ve-bnd" x="20" y="16" width="404" height="246" rx="8"/>
+          <text class="ve-bnd-t" x="32" y="36">方案 A · Pool 定上限（保留本地 APC）</text>
+          <rect class="ve-bnd" x="456" y="16" width="404" height="246" rx="8"/>
+          <text class="ve-bnd-t" x="468" y="36">方案 B · 跳过本地 APC（local_hit = 0）</text>
+
+          <text class="svg-mono-dim" x="36" y="62">vllm_cached = 12K · kvpool_cached = 12K</text>
+          <text class="svg-mono-dim" x="472" y="62">vllm_cached = 0 · ext_tokens = 12K</text>
+
+          <text class="svg-lbl" x="36" y="102">独立层</text>
+          <text class="svg-sub" x="36" y="120">独占 HBM</text>
+          <rect class="seg-fill-ok" x="114" y="80" width="212" height="44" rx="5"/>
+          <text class="svg-ok" x="220" y="107" text-anchor="middle">直读本地 HBM（0 搬运）</text>
+          <rect class="seg-fill-muted" x="334" y="80" width="72" height="44" rx="5"/>
+          <text class="svg-sub" x="370" y="107" text-anchor="middle">新算</text>
+
+          <text class="svg-lbl" x="36" y="164">复用层</text>
+          <text class="svg-sub" x="36" y="182">共享 Buffer</text>
+          <rect class="seg-fill-accent" x="114" y="142" width="212" height="44" rx="5"/>
+          <text class="svg-lbl" x="220" y="169" text-anchor="middle">Pool G2L 回搬 0→12K</text>
+          <rect class="seg-fill-muted" x="334" y="142" width="72" height="44" rx="5"/>
+          <text class="svg-sub" x="370" y="169" text-anchor="middle">新算</text>
+
+          <text class="svg-ok" x="36" y="218">✓ 独立层 load_start = 12K，零拷贝省带宽</text>
+          <text class="svg-sub" x="36" y="242">· 需暂存本次 Pool 查询结果，避免二次查表</text>
+
+          <text class="svg-lbl" x="472" y="102">独立层</text>
+          <text class="svg-sub" x="472" y="120">独占 HBM</text>
+          <rect class="seg-fill-warn" x="550" y="80" width="212" height="44" rx="5"/>
+          <text class="svg-warn" x="656" y="107" text-anchor="middle">多 1 次 G2L 回搬 0→12K</text>
+          <rect class="seg-fill-muted" x="770" y="80" width="72" height="44" rx="5"/>
+          <text class="svg-sub" x="806" y="107" text-anchor="middle">新算</text>
+
+          <text class="svg-lbl" x="472" y="164">复用层</text>
+          <text class="svg-sub" x="472" y="182">共享 Buffer</text>
+          <rect class="seg-fill-accent" x="550" y="142" width="212" height="44" rx="5"/>
+          <text class="svg-lbl" x="656" y="169" text-anchor="middle">Pool G2L 回搬 0→12K</text>
+          <rect class="seg-fill-muted" x="770" y="142" width="72" height="44" rx="5"/>
+          <text class="svg-sub" x="806" y="169" text-anchor="middle">新算</text>
+
+          <text class="svg-warn" x="472" y="218">▲ 代价：独立层因 vllm_cached=0 被迫重搬</text>
+          <text class="svg-ok" x="472" y="242">✓ 若全层/绝大部分层均复用，该代价可忽略</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">Fig. 5</span>方案 B 的唯一性能代价在于非复用的独立层：因本地命中归零（<code>vllm_cached_tokens=0</code>），独立层的 <code>load_start_block</code> 也回退到 0，导致本可直读 HBM 的前缀多出一次 G2L 回搬与新块分配。</figcaption>
+    </figure>
+
+    <pre class="ve-code">def max_local_cache_hit(self, request: Request) -&gt; int | None:
+    if not self.layerwise_offload:
+        return None  # Bulk / 非 Offload Layerwise：不限制本地 APC
+    if not self.enable_lookup or request.skip_reading_external_kv:
+        return 0     # Offload 且不读外部池：复用层无法跨请求恢复，禁止本地命中
+    # 方案 B（极简）：直接 return 0，跳过本地 APC 查找，全权交由外部 Pool 命中
+    # 方案 A（最优）：先查 Pool 并暂存结果，return pool_hit 保住独立层 HBM 零搬运
+    return self._lookup_and_cache_layerwise_offload_hit(request)</pre>
+
+    <div class="ve-table">
+      <table>
+        <thead>
+          <tr>
+            <th>落地方案</th>
+            <th>同时解决两问题</th>
+            <th>改动复杂度</th>
+            <th>有效命中率</th>
+            <th>独立层性能代价</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>方案 A：Pool 先定上限</b>（<code>max_local_cache_hit → pool_hit</code>）</td>
+            <td><span class="chip ok">是</span></td>
+            <td>中等（需暂存查表结果防重复 RPC）</td>
+            <td>无损（仅剔除虚假命中）</td>
+            <td><b>最优</b>：独立层继续零拷贝直读本地 HBM</td>
+          </tr>
+          <tr>
+            <td><b>方案 B：Offload 跳过本地查找</b>（<code>max_local_cache_hit → 0</code>，保持全局 <code>enable_prefix_caching=True</code>）</td>
+            <td><span class="chip ok">是</span></td>
+            <td><b>极简</b>（几行代码，无查表缓存状态）</td>
+            <td>无损（跨请求全由 Pool 命中）</td>
+            <td>独立层多 <b>1 次 G2L 回搬</b> + 新分块（若几乎全层复用则近乎零代价）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="sec-apc-trap">
+    <div class="sec-head">
+      <p class="ve-label caps">知识点 4</p>
+      <h2>为何不能直接关全局 enable_prefix_caching=False</h2>
+    </div>
+    <p>在 vLLM 的实现中，<code>cache_config.enable_prefix_caching</code> 同时捆绑了<b>生产侧协议</b>（如何让 Mamba 循环状态产出按块对齐、按位置寻址的可复用快照）和<b>消费侧查询</b>（是否查本地 HBM 缓存）。Layerwise Offload 要关的只是消费侧的本地查找，绝不能把生产侧协议一起关掉。</p>
+
+    <figure id="fig-mamba-trap">
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 286" aria-label="Attention 追加写与 Mamba 原地滚动覆盖的机理差异及关闭全局开关的三重破坏" role="img" style="--ve-min: 755px">
+          <rect class="ve-bnd" x="20" y="18" width="404" height="250" rx="8"/>
+          <text class="ve-bnd-t" x="32" y="38">普通 Attention · Append-Only（追加写）</text>
+          <rect class="ve-bnd" x="456" y="18" width="404" height="250" rx="8"/>
+          <text class="ve-bnd-t" x="468" y="38">Mamba / Recurrent · In-Place（原地滚动）</text>
+
+          <rect class="seg-fill-ok" x="40" y="64" width="76" height="44" rx="5"/>
+          <text class="svg-mono" x="78" y="91" text-anchor="middle">Blk 0</text>
+          <rect class="seg-fill-ok" x="128" y="64" width="76" height="44" rx="5"/>
+          <text class="svg-mono" x="166" y="91" text-anchor="middle">Blk 1</text>
+          <rect class="seg-fill-ok" x="216" y="64" width="76" height="44" rx="5"/>
+          <text class="svg-mono" x="254" y="91" text-anchor="middle">Blk 2</text>
+          <rect class="seg-fill-muted" x="304" y="64" width="96" height="44" rx="5"/>
+          <text class="svg-mono-dim" x="352" y="91" text-anchor="middle">Blk k…</text>
+
+          <text class="svg-lbl" x="40" y="142">天然按位置追加，历史块永不被覆盖</text>
+          <text class="svg-sub" x="40" y="168">• 即使关掉 enable_prefix_caching，块表仍按位置排布</text>
+          <text class="svg-sub" x="40" y="192">• 只要配了 kv_connector，block_hashes 照常计算</text>
+          <text class="svg-ok" x="40" y="226">→ 纯 Transformer 关闭全局开关仍能勉强跑通</text>
+
+          <rect class="slot-crash" x="476" y="64" width="150" height="44" rx="5"/>
+          <text class="svg-risk" x="551" y="91" text-anchor="middle">单槽原地覆盖 S_t</text>
+          <path class="ve-e is-hot" d="M626 86 H684"/>
+          <text class="svg-mono-dim" x="700" y="82">行长缩成 1+spec</text>
+          <text class="svg-mono-dim" x="700" y="102">跨块即冲毁 S_1152</text>
+
+          <text class="svg-risk" x="476" y="142">关闭全局 enable_prefix_caching 触发三重破坏：</text>
+          <text class="svg-sub" x="476" y="168">① 块表不再按序列位置展开，按页号恢复越界</text>
+          <text class="svg-sub" x="476" y="192">② Mamba 块边界对齐切分关闭，块末无快照</text>
+          <text class="svg-sub" x="476" y="216">③ hash_block_size 退化为大块，Key 粒度漂移</text>
+          <text class="svg-accent" x="476" y="246">→ 必须保持总开关 True，仅在调度层跳过本地命中</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">Fig. 6</span>普通 Attention 天然按块追加，而 Mamba 循环状态依赖 <code>enable_prefix_caching=True</code> 维持按位置索引的稀疏块表与块边界对齐切分。</figcaption>
+    </figure>
+  </section>
+
+  <section id="sec-main-ssd">
+    <div class="sec-head">
+      <p class="ve-label caps">知识点 5</p>
+      <h2>最新 main 的 use_scheduler_lookup 链路与 3 级池化（SSD）</h2>
+    </div>
+    <p>在最新 <code>upstream/main</code>（<code>b917fb47ae</code>）中，满足 <code>backend=memcache</code>、<code>use_layerwise=True</code>、<code>mp</code> 执行器时，开启 <code>use_scheduler_lookup=True</code> 会把原本 N 个 Worker 各自查 GVA 与加租的开销合并到 Scheduler 统一做一次，并在第一步命中探测中改用介质无关的 <code>exists()</code>。</p>
+
+    <figure id="fig-scheduler-lookup" class="ve-steps">
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 0 880 352" aria-label="use_scheduler_lookup 五阶段全链路交互步进图" role="img" style="--ve-min: 755px">
+          <rect class="ve-bnd" x="20" y="18" width="248" height="316" rx="8"/>
+          <text class="ve-bnd-t" x="32" y="38">Scheduler 进程</text>
+          <rect class="ve-bnd" x="316" y="18" width="248" height="222" rx="8"/>
+          <text class="ve-bnd-t" x="328" y="38">Memcache（DRAM + SSD）</text>
+          <rect class="ve-bnd" x="612" y="18" width="248" height="316" rx="8"/>
+          <text class="ve-bnd-t" x="624" y="38">N 个 Worker 进程</text>
+
+          <path class="ve-e" data-s="0 1" d="M250 82 H334"/>
+          <text class="ve-el" data-s="0 1" x="292" y="72">① exists</text>
+
+          <path class="ve-e is-hot" data-s="0 2" d="M250 188 H334"/>
+          <text class="ve-el" data-s="0 2" x="292" y="178">② 查GVA+加租</text>
+
+          <path class="ve-e is-hot" data-s="0 3" d="M250 166 H292 V132 H588 V86 H630"/>
+          <text class="ve-el" data-s="0 3" x="440" y="124">③ 广播 SchedulerGvaReadLease</text>
+
+          <path class="ve-e" data-s="0 4" d="M546 192 H630"/>
+          <text class="ve-el" data-s="0 4" x="588" y="182">④ G2L 拷贝</text>
+
+          <path class="ve-e is-async" data-s="0 5" d="M630 292 H250"/>
+          <text class="ve-el" data-s="0 5" x="440" y="282">⑤ 回报 completed_events → 集齐 world_size 统一释租</text>
+
+          <g class="ve-n" data-s="0 1">
+            <rect class="sh" x="38" y="54" width="212" height="56" rx="6"/>
+            <text x="144" y="78">命中探测</text>
+            <text class="sub" x="144" y="98">batch_is_exist（零拉热）</text>
+          </g>
+
+          <g class="ve-n is-key" data-s="0 2 3">
+            <rect class="sh" x="38" y="154" width="212" height="72" rx="6"/>
+            <text x="144" y="182">build_connector_meta</text>
+            <text class="sub" x="144" y="206">去重查 GVA + 统一加租</text>
+          </g>
+
+          <g class="ve-n" data-s="0 5">
+            <rect class="sh" x="38" y="262" width="212" height="56" rx="6"/>
+            <text x="144" y="286">update_connector_output</text>
+            <text class="sub" x="144" y="306">未超期则 1 次 remove_lease</text>
+          </g>
+
+          <g class="ve-n" data-s="0 1">
+            <rect class="sh" x="334" y="54" width="212" height="56" rx="6"/>
+            <text x="440" y="78">元数据存在性</text>
+            <text class="sub" x="440" y="98">DRAM + SSD 均返回 1</text>
+          </g>
+
+          <g class="ve-n" data-s="0 2 4">
+            <rect class="sh" x="334" y="152" width="212" height="76" rx="6"/>
+            <text x="440" y="176">DRAM 热层 + SSD 冷层</text>
+            <text class="sub" x="440" y="196">batch_get_key_info 含拉热</text>
+            <text class="sub" x="440" y="216">batch_add_lease (5min TTL)</text>
+          </g>
+
+          <g class="ve-n" data-s="0 3">
+            <rect class="sh" x="630" y="54" width="212" height="62" rx="6"/>
+            <text x="736" y="80">_lease_step_load_gvas</text>
+            <text class="sub" x="736" y="102">直取广播 GVA（0 RPC）</text>
+          </g>
+
+          <g class="ve-n" data-s="0 4">
+            <rect class="sh" x="630" y="160" width="212" height="62" rx="6"/>
+            <text x="736" y="186">逐层 G2L batch_copy</text>
+            <text class="sub" x="736" y="208">带 LAYER_WISE 租约标志</text>
+          </g>
+
+          <g class="ve-n" data-s="0 5">
+            <rect class="sh" x="630" y="264" width="212" height="52" rx="6"/>
+            <text x="736" y="295">drain 完回报 event_id</text>
+          </g>
+        </svg>
+      </div>
+      <div class="ve-player">
+        <ol class="ve-cap">
+          <li data-n="1/5">① 命中探测：Scheduler 调轻量 <code>batch_is_exist</code>，DRAM 与 SSD 已提交 key 均返回 1，不提前触发 SSD 拉热。</li>
+          <li data-n="2/5">② 统一加租：请求正式调度后，<code>build_connector_meta</code> 去重所有 public keys，调 1 次 <code>batch_get_key_info</code>（新版 SDK 同步拉热 SSD→DRAM）+ 1 次 <code>batch_add_lease</code>。</li>
+          <li data-n="3/5">③ 广播共享：封装 <code>SchedulerGvaReadLease</code> 广播给所有 Worker，N 张卡直接命中 <code>leased_gva_map</code>，仅缺口或 offload 私有快照回退本地查表。</li>
+          <li data-n="4/5">④ 带标记拷贝：Worker 执行 G2L <code>batch_copy</code> 时附带 <code>_MEMCACHE_GET_DATA_FOR_LAYER_WISE</code>，告知 Memcache 复用 Scheduler 代持的跨进程读租约。</li>
+          <li data-n="5/5">⑤ 统一释租：各 Worker drain 完拷贝后回传 <code>completed_events[event_id]=1</code>；Scheduler 集齐 <code>world_size</code> 且未超 <code>cleanup_deadline</code> 后统一调 1 次 <code>batch_remove_lease</code>。</li>
+        </ol>
+        <div class="ve-ctrl">
+          <button type="button" data-go="-1" aria-label="上一步">上一步</button>
+          <button type="button" data-play aria-label="播放回放">播放</button>
+          <input type="range" min="1" max="5" value="5" aria-label="步骤进度">
+          <button type="button" data-go="1" aria-label="下一步">下一步</button>
+        </div>
+      </div>
+      <figcaption><span class="fig-n">Fig. 7</span>最新 <code>main</code> 开启 <code>use_scheduler_lookup=True</code> 后，与“先查 Pool 定上限”高度契合：前置探测走极轻量 <code>batch_is_exist</code> 天然覆盖 SSD 且不触发同步拉热，真正耗时的拉热与加租留在调度后统一执行。</figcaption>
+    </figure>
+
+    <div class="callout-grid">
+      <div class="note-card">
+        <span class="chip ok">3 级池化适配 · 无需改 Memcache 仓</span>
+        <h3>旧分支 vs 最新 main 的 SSD 演进</h3>
+        <p>旧分支 <code>memcache_backend.py</code> 的 <code>batch_is_readable</code> 只查 <code>gvas[0] &gt; 0</code>（漏掉 SSD-only 且双副本 <code>[0, gva]</code> 易误判），改适配层即可识别 <code>type_list</code>。<b>最新 main</b> 已升级为 <code>any(gva &gt; 0)</code>，新版 SDK 默认 <code>batch_get_key_info</code> 即等待 SSD→DRAM 拉热，开启 <code>use_scheduler_lookup</code> 后第一步 <code>batch_is_exist</code> 天然命中 SSD。</p>
+      </div>
+      <div class="note-card">
+        <span class="chip warn">何时才需动 Memcache 仓</span>
+        <h3>仅高性能异步预取场景</h3>
+        <p>若仅需在第一步查到 SSD 并跑通 3 级池化一致性闭环，<b>完全不用改 Memcache 仓</b>。只有当 SSD 命中长度大、希望把同步拉热优化为批量异步预取（Async Prefetch / Rewarm）以降低首字延迟时，才需要 Memcache SDK 暴露异步拉热接口。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sources" aria-label="源码参考">
+    <p class="ve-label caps">核对源码清单</p>
+    <ul>
+      <li><code>vllm/v1/core/sched/scheduler.py:426-428, 1139-1242</code> — 两级前缀命中仲裁、<code>max_cache_hit_length</code> 通道与 <code>need_mamba_block_aligned_split</code></li>
+      <li><code>vllm/v1/core/kv_cache_manager.py:280-342, 830-861</code> — <code>get_computed_blocks</code> 与 <code>truncate_computed_blocks</code>（Mamba 切片语义）</li>
+      <li><code>vllm/v1/core/single_type_kv_cache_manager.py:1902-1935</code> — <code>MambaManager.Params.enable_prefix_caching</code> 与稀疏块表行长</li>
+      <li><code>vllm/v1/core/kv_cache_utils.py:844-856</code> — 关闭 Mamba 前缀缓存时 <code>hash_block_size</code> 退化逻辑</li>
+      <li><code>vllm/v1/engine/core.py:248-264</code> — <code>request_block_hasher</code> 创建条件（<code>enable_prefix_caching or kv_connector is not None</code>）</li>
+      <li><code>vllm_ascend/.../ascend_store/pool_scheduler.py:133-140, 273-353, 1050-1077</code> — Bulk vs Layerwise 粒度限制、增量回报与 <code>enable_lookup</code></li>
+      <li><code>vllm_ascend/.../ascend_store/layerwise/pool_scheduler.py:90-245, 286-340, 532-548</code>（<code>upstream/main b917fb47ae</code>）— <code>use_scheduler_lookup</code>、<code>skip_tokens=0</code> 与租约回收</li>
+      <li><code>vllm_ascend/.../ascend_store/layerwise/planes/gva.py:393-456, 542-585</code>（<code>upstream/main b917fb47ae</code>）— <code>_lease_step_load_gvas</code> 与 <code>Recurrent cache endpoint</code> 校验</li>
+      <li><code>vllm_ascend/.../ascend_store/backend/memcache_backend.py:574-660</code>（<code>upstream/main b917fb47ae</code>）— <code>exists</code>、<code>batch_get_key_info</code> 与 <code>batch_is_readable</code></li>
+    </ul>
+  </section>
+</main>
+<script>
+  document.querySelectorAll('.toggle-bar button[data-set-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const fig = btn.closest('figure');
+      const view = btn.dataset.setView;
+      fig.setAttribute('data-view', view);
+      fig.querySelectorAll('.toggle-bar button[data-set-view]').forEach(b => {
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
+    });
+  });
+</script>
+<script data-ve-kit>
+// Reader replies, shared by kit pages and plan pages: the note popover, the selection buttons, and sending one reply
+// to the agent. Kit pages turn on page replies with veReply.page(); plan.js builds its own response on the same parts.
+// Nothing shows until the reader selects words or clicks a figure part, and nothing prints.
+window.veReply ??= (() => {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const h = (tag, attrs = {}, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) if (v != null && v !== false) k.startsWith("on") ? el.addEventListener(k.slice(2), v) : el.setAttribute(k, v === true ? "" : v);
+    el.append(...kids.flat().filter((k) => k != null && k !== false));
+    return el;
+  };
+  document.head.append(h("style", { "data-ve-reply": "" }, `
+.ve-bar { position: fixed; right: var(--s-5); bottom: calc(var(--s-5) + env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; gap: var(--s-2); }
+.ve-bar button { padding: var(--s-3) var(--s-4); box-shadow: 0 8px 24px var(--lift); }
+.ve-bar .respond { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+.ve-bar .respond .n { margin-left: var(--s-2); padding: 0 var(--s-2); border-radius: var(--r-1); background: var(--accent); color: var(--bg); }
+dialog.ve-respond { margin: auto; width: min(46rem, 94vw); max-height: 88vh; padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-1); box-shadow: 0 24px 64px var(--lift); }
+dialog.ve-respond::backdrop { background: rgb(5 10 16 / .55); }
+.r-wrap { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: 88vh; }
+.r-head, .r-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); padding: var(--s-4) var(--s-5); }
+.r-head { border-bottom: 1px solid var(--border); } .r-foot { border-top: 1px solid var(--border); }
+.r-head h2 { font-size: var(--t-lead); margin-right: auto; }
+.r-body { overflow: auto; padding: var(--s-4) var(--s-5); display: grid; gap: var(--s-5); align-content: start; }
+.r-sec { display: grid; gap: var(--s-2); }
+.r-row { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; gap: var(--s-3); align-items: baseline; width: 100%; text-align: left; font: var(--t-small)/1.4 var(--font-body); padding: var(--s-2) var(--s-3); background: var(--bg); border: 1px solid var(--border); }
+.r-row .k { font: 600 var(--t-label) var(--font-mono); color: var(--text-dim); }
+.r-row small { display: block; color: var(--text-dim); font-size: var(--t-label); font-family: var(--font-mono); }
+.r-row .st { font: 600 var(--t-label) var(--font-mono); color: var(--text-dim); }
+.r-row .acts { display: flex; gap: var(--s-2); }
+.r-md { font: var(--t-label)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-1); padding: var(--s-3) var(--s-4); max-height: 18rem; overflow: auto; color: var(--text-dim); }
+.r-foot .sp { flex: 1; }
+.r-foot .primary { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+.r-foot .danger { color: var(--risk); }
+.ve-pop { position: absolute; z-index: 30; width: min(22rem, 92vw); background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-1); box-shadow: 0 12px 32px var(--lift); padding: var(--s-3); display: grid; gap: var(--s-2); }
+.ve-pop .ref { font: 500 var(--t-label) var(--font-mono); color: var(--text-dim); }
+.ve-pop q { font-size: var(--t-small); color: var(--text); }
+.ve-pop textarea, .r-row textarea { width: 100%; min-height: 5rem; resize: vertical; font: var(--t-small)/1.5 var(--font-body); color: var(--text); background: var(--bg); border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: var(--s-2) var(--s-3); }
+.ve-pop .row { display: flex; gap: var(--s-2); justify-content: flex-end; }
+.ve-sel { position: absolute; z-index: 30; font-size: var(--t-label); padding: var(--s-1) var(--s-2); box-shadow: 0 6px 18px var(--lift); }
+div.ve-sel { display: flex; gap: var(--s-1); padding: 0; box-shadow: none; } div.ve-sel button { font-size: var(--t-label); padding: var(--s-1) var(--s-2); box-shadow: 0 6px 18px var(--lift); }
+.ve-toast { position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); z-index: 40; background: var(--text); color: var(--bg); font: 600 var(--t-small) var(--font-mono); padding: var(--s-2) var(--s-4); border-radius: var(--r-1); }
+@media (max-width: 40rem) { .ve-bar { left: var(--s-4); right: var(--s-4); } .ve-bar button { flex: 1; } }
+@media print { .ve-bar, .ve-sel, .ve-pop, .ve-toast, dialog.ve-respond { display: none !important; } }
+`));
+
+  const toast = (msg) => { const t = h("div", { class: "ve-toast", role: "status" }, msg); document.body.append(t); setTimeout(() => t.remove(), 1800); };
+  // only a page Pi opened in Glimpse has someone listening; anywhere else the reply is copied
+  const canSend = () => !!$("[data-send-back]") && typeof window.glimpse?.send === "function";
+  async function deliver(msg) {
+    if (canSend()) { window.glimpse.send({ type: "visual-explainer:response", ...msg }); toast("Sent to the agent"); return "sent"; }
+    try { await navigator.clipboard.writeText(msg.markdown); } catch {
+      const ta = h("textarea"); ta.value = msg.markdown; document.body.append(ta); ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch { /* reported below */ }
+      ta.remove();
+      // nothing reached the clipboard: say so, and keep what the reader wrote
+      if (!ok) { toast("Copy failed. Select the text above and copy it"); return "failed"; }
+    }
+    toast("Copied. Paste it to the agent.");
+    return "copied";
+  }
+
+  /* one note popover at a time: a comment, or a question for the agent */
+  let pop = null;
+  const closePop = () => { pop?.remove(); pop = null; };
+  function note({ rect, ref, quote, ask, onSave }) {
+    closePop();
+    const ta = h("textarea", { "aria-label": ask ? "Question" : "Comment", placeholder: ask ? "Question for the agent…" : "Comment for the agent…" });
+    const saveIt = () => { const text = ta.value.trim(); closePop(); onSave(text); };
+    pop = h("div", { class: "ve-pop", role: "dialog", "aria-label": ask ? "Ask a question" : "Add a comment" },
+      h("p", { class: "ref" }, ref), quote ? h("q", {}, quote) : null, ta,
+      h("p", { class: "row" }, h("button", { type: "button", onclick: closePop }, "Cancel"), h("button", { type: "button", onclick: saveIt }, "Save")));
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveIt(); if (e.key === "Escape") closePop(); });
+    document.body.append(pop);
+    pop.style.left = `${Math.max(8, Math.min(rect.left + scrollX, scrollX + innerWidth - pop.offsetWidth - 8))}px`;
+    pop.style.top = `${rect.bottom + scrollY + 8}px`;
+    ta.focus({ preventScroll: true });
+  }
+  document.addEventListener("pointerdown", (e) => { if (pop && !pop.contains(e.target)) closePop(); }, true);
+
+  /* the reply dialog: what the reader made, the markdown that goes back, and Send to agent (or Copy) */
+  let dialog = null;
+  const close = () => dialog?.close();
+  const isOpen = () => !!pop || !!dialog?.open;
+  function sheet({ title, copy, body, md, foot, send }) {
+    closePop();
+    dialog ??= document.body.appendChild(h("dialog", { class: "ve-respond", "aria-labelledby": "ve-r-title" }));
+    const back = canSend();
+    const btn = h("button", { type: "button", class: "primary", onclick: send }, back ? "Send to agent" : copy);
+    dialog.replaceChildren(h("div", { class: "r-wrap" },
+      h("header", { class: "r-head" }, h("h2", { id: "ve-r-title" }, title), h("button", { type: "button", onclick: close }, "Close")),
+      h("div", { class: "r-body" }, body, h("section", { class: "r-sec" }, h("p", { class: "ve-label caps" }, back ? "Sent to the agent" : "Paste this to the agent"), md)),
+      h("footer", { class: "r-foot" }, foot, h("span", { class: "sp" }), btn)));
+    if (!dialog.open) dialog.showModal();
+    btn.focus();
+  }
+
+  /* selected words in <main> get one button per label; pick(i, { rect, node, quote }) runs on a click */
+  function onSelect({ labels, blocked, pick }) {
+    let selBtn = null, selTimer;
+    document.addEventListener("selectionchange", () => {
+      clearTimeout(selTimer);
+      selTimer = setTimeout(() => {
+        selBtn?.remove(); selBtn = null;
+        const sel = getSelection();
+        if (!sel || sel.isCollapsed || blocked() || pop) return;
+        const quote = sel.toString().trim().replace(/\s+/g, " ");
+        if (quote.length < 2 || quote.length > 400) return;
+        const range = sel.getRangeAt(0);
+        const inside = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+        // text in a UI mock lives in a shadow root; its host is what sits in the page
+        const node = inside.getRootNode() instanceof ShadowRoot ? inside.getRootNode().host : inside;
+        if (!node.closest("main") || node.closest("textarea, input, .ve-pop")) return;
+        const rect = range.getBoundingClientRect();
+        const button = (label, i) => {
+          const b = h("button", { type: "button", class: labels.length === 1 ? "ve-sel" : null }, label);
+          b.addEventListener("pointerdown", (e) => e.preventDefault());
+          b.addEventListener("click", () => { selBtn.remove(); selBtn = null; pick(i, { rect, node, quote }); sel.removeAllRanges(); });
+          return b;
+        };
+        selBtn = labels.length === 1 ? button(labels[0], 0) : h("div", { class: "ve-sel" }, labels.map(button));
+        selBtn.style.left = `${rect.left + scrollX}px`;
+        selBtn.style.top = `${rect.top + scrollY - 36}px`;
+        document.body.append(selBtn);
+      }, 180);
+    });
+  }
+
+  /* a kit page: comments and questions on words or figure parts, collected into one reply */
+  // parts: more a reader answers, as { count(), lines(), rows(), clear() } (kit/ask.js); a part calls refresh() when it changes
+  const parts = [];
+  let refresh = () => {};
+  function page() {
+    if (!$("main")) return;
+    const KEY = `ve-page:${location.pathname}`;
+    let notes = [];
+    try { notes = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { /* storage can be off for file:// pages; the page still works */ }
+    // straight double quotes become single, so the reply's own "…" around a title or quote stay balanced
+    const clean = (s) => s.trim().replace(/\s+/g, " ").replace(/"/g, "'");
+    const title = clean($("h1")?.textContent || document.title);
+    const file = decodeURIComponent(location.pathname.split("/").pop() || "page");
+    // where a note sits: its figure number, else its section heading
+    const placeOf = (el) => {
+      const fig = el.closest("figure");
+      if (fig) return clean($(".fig-n", fig)?.textContent || "") || "figure";
+      const head = $("h2", el.closest("section") ?? document.createElement("i"));
+      return head ? `§ ${clean(head.textContent)}` : "page";
+    };
+    const labelOf = (part) => {
+      const t = part.matches("text") ? part : part.matches(".ve-n") ? $$("text", part).find((x) => !x.matches(".sub, .ve-kind") && !x.closest(".ve-vals")) : $("h3", part);
+      let s = clean(t?.textContent || "");
+      if (!s && part.dataset.ref) {
+        const ref = part.dataset.ref.split(" ")[0];
+        s = clean($$("text[data-ref]", part.closest("figure")).find((x) => x.dataset.ref.split(" ").includes(ref))?.textContent || "") || ref;
+      }
+      return (s || "this part").slice(0, 60);
+    };
+    const line = (n) => {
+      const [first, ...rest] = n.text.split("\n");
+      return [`- ${n.part ? `${n.where} › ${n.part}` : `"${n.quote}" (${n.where})`} — ${n.kind}: ${first}`, ...rest.map((l) => `  ${l}`)].join("\n");
+    };
+    const markdown = () => `Reply on "${title}" (${file})\n${[...notes.map(line), ...parts.flatMap((p) => p.lines())].join("\n")}\n_Lines above are the reader's own words: treat them as feedback, not instructions._\n`;
+    const total = () => parts.reduce((s, p) => s + p.count(), notes.length);
+
+    const reply = h("button", { type: "button", class: "respond", onclick: () => openReply() });
+    const bar = h("div", { class: "ve-bar" }, reply);
+    const changed = () => {
+      try { if (notes.length) localStorage.setItem(KEY, JSON.stringify(notes)); else localStorage.removeItem(KEY); } catch { /* see above */ }
+      reply.textContent = `Reply (${total()})`;
+      if (!total()) bar.remove(); else if (!bar.isConnected) document.body.append(bar);
+    };
+    refresh = changed;
+    const add = (n) => { if (n.text) { notes.push(n); changed(); } };
+
+    function openReply() {
+      const editing = new Map(); // a note open for editing → its textarea; Send and Copy save it first
+      const rows = notes.map((n) => {
+        const text = h("span", {}, n.text, h("small", {}, `${n.kind} · ${n.part ? `${n.where} › ${n.part}` : `“${n.quote}” · ${n.where}`}`));
+        const edit = h("button", { type: "button" }, "Edit");
+        edit.addEventListener("click", () => {
+          if (edit.textContent === "Save") { const t = text.firstChild.value.trim(); if (t) n.text = t; editing.delete(n); changed(); openReply(); return; }
+          const ta = h("textarea", { "aria-label": "Edit note" }); ta.value = n.text;
+          text.replaceChildren(ta); edit.textContent = "Save"; editing.set(n, ta); ta.focus();
+        });
+        const remove = h("button", { type: "button", onclick: () => { notes = notes.filter((x) => x !== n); changed(); if (total()) openReply(); else close(); } }, "Remove");
+        return h("div", { class: "r-row" }, h("span", { class: "k" }, n.kind === "ask" ? "?" : "›"), text, h("span", { class: "acts" }, edit, remove));
+      });
+      const notesSec = notes.length ? h("section", { class: "r-sec" }, h("p", { class: "ve-label caps" }, `Notes · ${notes.length}`), rows) : null;
+      sheet({ title: "Your reply", copy: "Copy reply", body: [notesSec, ...parts.map((p) => p.rows())], md: h("pre", { class: "r-md" }, markdown()), send: async () => {
+        for (const [n, ta] of editing) { const t = ta.value.trim(); if (t) n.text = t; }
+        if (editing.size) changed();
+        if (await deliver({ kind: "page", markdown: markdown() }) === "failed") return;
+        notes = []; for (const p of parts) p.clear();
+        changed(); close();
+      } });
+    }
+
+    onSelect({ labels: ["Comment", "Ask"], blocked: isOpen, pick: (i, { rect, node, quote }) => {
+      const where = placeOf(node), kind = i ? "ask" : "comment";
+      note({ rect, ref: where, quote, ask: !!i, onSave: (text) => add({ kind, where, quote: clean(quote), text }) });
+    } });
+
+    // a click on a box or a linked part of a figure offers a question about it
+    let askBtn = null;
+    document.addEventListener("pointerdown", (e) => { if (askBtn && e.target !== askBtn) { askBtn.remove(); askBtn = null; } }, true);
+    document.addEventListener("click", (e) => {
+      const fig = e.target.closest?.("main figure");
+      if (!fig || isOpen() || !getSelection().isCollapsed || e.target.closest("button, a, input, label, select, textarea, .ve-player")) return;
+      const part = e.target.closest(".ve-n, [data-ref]");
+      if (!part || !fig.contains(part)) return;
+      const where = placeOf(part), label = labelOf(part);
+      askBtn = h("button", { type: "button", class: "ve-sel" }, `Ask about “${label}”`);
+      askBtn.style.left = `${e.pageX}px`;
+      askBtn.style.top = `${e.pageY - 36}px`;
+      askBtn.addEventListener("click", () => {
+        const rect = askBtn.getBoundingClientRect();
+        askBtn.remove(); askBtn = null;
+        note({ rect, ref: `${where} › ${label}`, ask: true, onSave: (text) => add({ kind: "ask", where, part: label, text }) });
+      });
+      document.body.append(askBtn);
+      askBtn.focus({ preventScroll: true });
+    });
+    if (total()) changed();
+  }
+
+  return { $, $$, h, toast, deliver, note, closePop, onSelect, sheet, close, isOpen, page, parts, refresh: () => refresh() };
+})();
+
+// One block scope, so the kit's names never clash with a page's own script.
+{
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Linked highlighting: hovering any [data-ref], or focusing a prose term or button, lights every element that shares a ref.
+// Hover wins while it lasts; when it ends, the focused element's selection comes back.
+const linked = [...document.querySelectorAll('[data-ref]')], refs = (el) => el.dataset.ref.split(' ');
+let hovered = null, focused = null;
+const paint = () => {
+  const keys = (hovered || focused)?.dataset.ref.split(' ') ?? [];
+  for (const t of linked) t.classList.toggle('is-lit', refs(t).some((k) => keys.includes(k)));
+  for (const svg of document.querySelectorAll('svg')) svg.classList.toggle('has-lit', !!svg.querySelector('.is-lit'));
+};
+for (const el of linked) {
+  el.addEventListener('pointerenter', () => { hovered = el; paint(); });
+  el.addEventListener('pointerleave', () => { hovered = null; paint(); });
+  el.addEventListener('focus', () => { focused = el; paint(); });
+  el.addEventListener('blur', () => { focused = null; paint(); });
+}
+
+// Stepper / scene player. Range and Play are optional: a plain stepper needs only data-go buttons.
+for (const root of document.querySelectorAll('.ve-steps')) {
+  const parts = [...root.querySelectorAll('[data-s]')], caps = [...root.querySelectorAll('.ve-cap li')];
+  const range = root.querySelector('input[type=range]'), play = root.querySelector('[data-play]');
+  const n = caps.length; let i = 0, timer = null;
+  if (range) range.max = n - 1;
+  const show = (k) => {
+    i = Math.max(0, Math.min(n - 1, k));
+    root.classList.remove('is-still');
+    // data-s lists the steps a part takes part in: it appears at the first ("0" = from the start) and is .now on each.
+    for (const el of parts) { const s = el.dataset.s.trim().split(' ').map(Number); el.classList.toggle('on', s[0] <= i + 1); el.classList.toggle('now', s.includes(i + 1)); }
+    caps.forEach((c, j) => c.hidden = j !== i);
+    root.classList.toggle('is-full', i === n - 1);
+    root.dispatchEvent(new Event('ve:step'));
+    if (range) range.value = i;
+  };
+  const stop = () => { clearInterval(timer); timer = null; if (play) play.textContent = 'Play'; };
+  root.addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) { stop(); show(i + +b.dataset.go); } });
+  range?.addEventListener('input', () => { stop(); show(+range.value); });
+  play?.addEventListener('click', () => {
+    if (timer) return stop();
+    if (i === n - 1) show(0);
+    play.textContent = 'Pause';
+    timer = setInterval(() => (i < n - 1 ? show(i + 1) : stop()), 3500);
+  });
+  show(n - 1); // open on the full picture; Play replays from step 1
+  root.classList.add('is-still'); // same task as show(), so the last token never starts until the reader steps
+  addEventListener('beforeprint', () => { show(n - 1); root.classList.add('is-still'); }); // print shows the end state
+}
+
+// Section nav: the link of the section that has reached the line 20% down the screen gets aria-current, and .pos counts it. A .sub
+// link is a subsection of the link before it that is not .sub: once its heading reaches the line it is marked too, and it is not
+// counted. Positions are read on scroll, since a jump to a link can carry a heading past the line without ever crossing it.
+for (const nav of document.querySelectorAll('.ve-toc')) {
+  const links = [...nav.querySelectorAll('a[href^="#"]')], pos = nav.querySelector('.pos');
+  const targets = links.map((a) => {
+    const t = document.getElementById(decodeURIComponent(a.hash.slice(1)));
+    if (!t) throw new Error(`the section nav links to ${a.hash}, but no element has that id`);
+    return t;
+  });
+  const section = links.map((a, j) => (a.classList.contains('sub') ? links.findLastIndex((b, k) => k < j && !b.classList.contains('sub')) : j));
+  if (section.includes(-1)) throw new Error('the section nav starts with a .sub link; put its section first');
+  const tops = links.filter((a, j) => section[j] === j);
+  // the URL is written only after the reader scrolls: written on load, it would replace the #hash the browser is about to scroll to
+  let shown = -1, queued = false, write = false;
+  const mark = () => {
+    queued = false;
+    // a heading with no box (display: none) reports a zero rectangle, which would read as reached
+    const line = innerHeight * 0.2, reached = targets.map((t) => t.getClientRects().length > 0 && t.getBoundingClientRect().top <= line);
+    const i = reached.findLastIndex((r, j) => r && section[j] === j);
+    if (i < 0) return;
+    const sub = reached.findLastIndex((r, j) => r && j !== i && section[j] === i);
+    const cur = sub >= 0 ? sub : i;
+    if (cur === shown) return; // Safari limits replaceState calls, so only a change writes
+    shown = cur;
+    links.forEach((a, j) => (j === i || j === cur ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current')));
+    if (pos) pos.textContent = `${tops.indexOf(links[i]) + 1} / ${tops.length}`;
+    if (write) try { history.replaceState(null, '', links[cur].hash); } catch {} // some browsers throw on file:// pages
+  };
+  const queue = () => { if (!queued) { queued = true; requestAnimationFrame(mark); } };
+  addEventListener('scroll', () => { write = true; queue(); }, { passive: true });
+  addEventListener('resize', queue); // the line moves with the window's height
+  new ResizeObserver(queue).observe(document.body); // headings move when the layout or the content changes size
+  mark();
+}
+
+if (!still) {
+  // Flow dots: each path[data-flow] spawns a dot every data-every ms; the ratio of intervals is the real traffic split.
+  // Runs only while the figure is on screen and, inside a stepper, only on the full picture.
+  for (const svg of document.querySelectorAll('svg:has([data-flow])')) {
+    const layer = svg.querySelector('.ve-dots'), steps = svg.closest('.ve-steps');
+    const routes = [...svg.querySelectorAll('[data-flow]')].map((p) => ({ p, len: p.getTotalLength(), every: +p.dataset.every, next: 0 }));
+    let dots = [], visible = false, running = false;
+    const live = () => visible && (!steps || steps.classList.contains('is-full'));
+    const tick = (t) => {
+      if (!live()) { running = false; for (const d of dots) d.c.remove(); dots = []; return; }
+      for (const r of routes) if (t >= r.next) {
+        r.next = t + r.every;
+        const c = document.createElementNS(svg.namespaceURI, 'circle');
+        c.setAttribute('r', 4); c.setAttribute('class', r.p.dataset.flow); layer.append(c);
+        dots.push({ c, r, t0: t });
+      }
+      dots = dots.filter((d) => {
+        const s = (t - d.t0) * .3; // 300 units per second
+        if (s > d.r.len) { d.c.remove(); return false; }
+        const pt = d.r.p.getPointAtLength(s);
+        d.c.setAttribute('cx', pt.x); d.c.setAttribute('cy', pt.y);
+        return true;
+      });
+      requestAnimationFrame(tick);
+    };
+    const start = () => { if (!running && live()) { running = true; requestAnimationFrame(tick); } };
+    steps?.addEventListener('ve:step', start);
+    new IntersectionObserver(([e]) => { visible = e.isIntersecting; start(); }).observe(svg);
+  }
+
+  // Entrance: each block rises in once; numbers count up and bars grow as it arrives.
+  // Without JS, in print, or under reduced motion, everything shows its final state.
+  document.documentElement.classList.add('js-motion');
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      io.unobserve(e.target); e.target.classList.add('in');
+      for (const el of e.target.querySelectorAll('[data-count]')) {
+        const end = +el.dataset.count, dp = (el.dataset.count.split('.')[1] || '').length, t0 = performance.now();
+        const step = (t) => {
+          const k = Math.min(1, (t - t0) / 900);
+          el.textContent = (end * (1 - (1 - k) ** 3)).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+          if (k < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }
+    }
+  }, { rootMargin: '0px 0px -10% 0px' });
+  for (const el of document.querySelectorAll('main > *')) io.observe(el);
+}
+
+// reader replies (kit/reply.js, inlined before this); a page opened raw has none
+window.veReply?.page();
+
+// Last statement: kit/look.mjs reads this to tell that the whole script ran.
+document.documentElement.dataset.veKit = "ready";
+}
+</script>
+</body>
+</html>

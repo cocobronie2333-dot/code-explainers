@@ -389,6 +389,28 @@
         "vllm": "c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15",
         "vllm-ascend": "d260e82cbe1d47884eb49b874a2efb37eafb7db8"
       }
+    },
+    {
+      "slug": "layerwise-offload-prefix-cache",
+      "category": "code",
+      "title": "Layerwise Offload 与 KV Pool 前缀命中一致性原理全景",
+      "summary": "剖析 gva.py:580 状态页空页异常与 GLM 5.3 静默精度错误的同源根因，对比 Bulk / Layerwise / Layerwise Offload 三种命中路径、Pool 先定上限与跳过本地 APC 两种修复方案、enable_prefix_caching 总开关机理，以及最新 main 的 use_scheduler_lookup 与 3 级池化（SSD）链路。",
+      "tags": [
+        "vLLM",
+        "Ascend",
+        "Layerwise",
+        "Offload",
+        "KV-Cache",
+        "Prefix-Cache",
+        "Memcache",
+        "Mamba",
+        "SSD"
+      ],
+      "updated": "2026-12-21",
+      "source_revisions": {
+        "vllm-ascend": "b917fb47ae6b7582ef557d737cece66f65f4ebb6",
+        "vllm": "65ada0c40e18d1100deee9c3deb351326a309e82"
+      }
     }
   ],
   "references": [
