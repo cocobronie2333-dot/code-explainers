@@ -1035,6 +1035,35 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <figcaption><span class="fig-n">Fig. 7</span>关闭全局 <code>enable_prefix_caching</code> 会把 Mamba 从“1152 整块稀疏快照”打回“128K 单槽原地滚雪球”，导致整个外部 KV Pool 跨请求复用失效。</figcaption>
     </figure>
 
+    <p>为什么关闭全局 <code>enable_prefix_caching=False</code> 会把 <code>mamba_block_size</code> 直接变成 <code>max_model_len</code>？对照 <code>vllm_ascend/patch/platform/patch_mamba_config.py</code> 与 <code>vllm/model_executor/models/config.py:1357-1364</code> 的启动执行顺序可以逐行追踪：</p>
+
+    <pre class="ve-code"># 初始状态：
+# cache_config.enable_prefix_caching = False
+# cache_config.mamba_block_size      = None
+# cache_config.block_size            = 128
+
+# [patch_mamba_config.py 第 73 行] 记录用户是否显式传了 --mamba-block-size
+explicit_mamba_block_size = vllm_config.cache_config.mamba_block_size  # -&gt; None
+
+# [patch_mamba_config.py 第 74 行] 调用 vllm/model_executor/models/config.py:1357-1364
+MambaModelConfig.verify_and_update_config(vllm_config)
+#   里面执行：
+#   if cache_config.enable_prefix_caching:        # False，跳过
+#       ...
+#   elif cache_config.mamba_block_size is None:   # True，命中这里！
+#       cache_config.mamba_block_size = model_config.max_model_len
+#   ==&gt; 此时 cache_config.mamba_block_size 已经变成 max_model_len（例如 131072）！
+
+# [patch_mamba_config.py 第 138-139 行] Ascend 按需把 attention block_size 调整成 1152 / 640
+cache_config.block_size = attn_block_size         # 例如 1152
+
+# [patch_mamba_config.py 第 156-157 行]
+if cache_config.enable_prefix_caching and explicit_mamba_block_size is None:
+    # enable_prefix_caching 是 False，不进这个 if，直接跳过！
+    cache_config.mamba_block_size = cache_config.block_size
+
+# 最终结果：cache_config.mamba_block_size == max_model_len（131072）！</pre>
+
     <div class="ve-table">
       <table>
         <thead>
@@ -1195,6 +1224,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <li><code>vllm/v1/core/kv_cache_manager.py:280-342, 830-861</code> — <code>get_computed_blocks</code> 与 <code>truncate_computed_blocks</code>（Mamba 切片语义）</li>
       <li><code>vllm/v1/core/single_type_kv_cache_manager.py:1902-1935</code> — <code>MambaManager.Params.enable_prefix_caching</code> 与稀疏块表行长</li>
       <li><code>vllm/v1/core/kv_cache_utils.py:844-856</code> — 关闭 Mamba 前缀缓存时 <code>hash_block_size</code> 退化逻辑</li>
+      <li><code>vllm_ascend/patch/platform/patch_mamba_config.py:73-74, 138-139, 156-157</code> &amp; <code>vllm/model_executor/models/config.py:1357-1364</code> — 关闭 <code>enable_prefix_caching</code> 时 <code>mamba_block_size</code> 退化为 <code>max_model_len</code> 的完整初始化路径</li>
       <li><code>vllm/platforms/interface.py:1201-1202</code> &amp; <code>vllm/config/vllm.py:3805-3815</code> — <code>enable_prefix_caching=False</code> 时禁止设 <code>mamba_block_size</code> 并退化为 <code>max_model_len</code></li>
       <li><code>vllm/model_executor/layers/mamba/abstract.py:102-108</code> &amp; <code>checkpoint.py:116-117</code> — Mamba 块表开关与 prefill checkpoint 导出条件</li>
       <li><code>vllm_ascend/platform.py:2576-2577</code> — D 节点 <code>decoder_append_prefill</code> 对 <code>--enable-prefix-caching</code> 的强制校验</li>
