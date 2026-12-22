@@ -472,8 +472,8 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
   figure[data-view="optb"] .only-opta { display: none; }
   figure[data-view="opta"] .only-bug,
   figure[data-view="opta"] .only-optb { display: none; }
-  figure[data-role="27541"] .only-keys { display: none; }
-  figure[data-role="keys"] .only-27541 { display: none; }
+  figure[data-role="retry"] .only-keys { display: none; }
+  figure[data-role="keys"] .only-retry { display: none; }
   figure[data-lease="bug"] .only-lease-fix { display: none; }
   figure[data-lease="fix"] .only-lease-bug { display: none; }
   .two-col {
@@ -643,7 +643,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
   <header>
     <p class="eyebrow">vLLM-Ascend · Layerwise Offload × KV Pool 修复评审与合入指南</p>
     <h1><span class="num">#27502</span> 统一修复前缀复用、PP 适配与加载失败重算</h1>
-    <p class="lead">在 main 分支上，<b>#27502</b> 覆盖本地前缀误命中、跨 Stage 显存复用、空缓存组和 Mooncake 建键。它也包含 <b>#27541</b> 的重算保护，无需重复合入。<b>#27064</b> 仍需与 MemCache 和 MemFabric 联调。</p>
+    <p class="lead">面向 main 的 <b>#27502</b> 修复本地前缀误命中、跨 Stage 显存复用、空缓存组和 Mooncake 建键问题，也保护外部 KV 加载失败后的重算路径。<b>#27064</b> 仍需与 MemCache 和 MemFabric 联调。</p>
     <p class="meta">vllm-project/vllm-ascend · <a href="https://github.com/cocobronie2333-dot/vllm-ascend/commit/07dfd755cbf158a493d8f16fd423ae9f9dd43e92">#27502 · 07dfd755c</a> · 2026-12-22</p>
   </header>
 
@@ -682,7 +682,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
         <span class="chip warn">P1 · 失败路径验证</span>
         <h3>外部 KV 读失败后可以重算</h3>
         <p>即使全局开启前缀缓存，Core 仍可能要求单个请求跳过外部读取。Connector 会清除旧计划，避免向未分配的状态页回搬。</p>
-        <span class="pr-ids">#27502 已包含 #27541 的保护</span>
+        <span class="pr-ids">#27502 · 加载失败后重算</span>
       </div>
       <div class="verdict-cell">
         <span class="chip info">P2 · 跨仓联调 / 社区对齐</span>
@@ -830,7 +830,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <p>覆盖首个阶段不复用而后续阶段复用、某阶段没有本地状态层、调度器与 Worker 初始块大小不同三种情况。再验证请求限制前缀复用或外部加载失败时，旧计划已清除且不会再次查池。</p>
           <div class="tier-meta">
             <span>目标分支：main（若 v0.34.0 支持 PP/Mooncake 或需重算容错则评估回移）</span>
-            <span>#27541 的保护已包含在 #27502，无需重复合入。</span>
+            <span>GVA 和块键两条查询路径都要验证。</span>
           </div>
         </div>
       </div>
@@ -894,14 +894,6 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <td><span class="chip warn">Open</span></td>
             <td>主干整合修复</td>
             <td>核对 PP、失败重算和外部命中，与 #27496 对齐空组处理</td>
-          </tr>
-          <tr>
-            <td><span class="chip warn">已移植</span></td>
-            <td><a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27541">#27541</a></td>
-            <td>跳读保护<br><small>main</small></td>
-            <td><span class="chip warn">Open</span></td>
-            <td>重算保护的独立来源</td>
-            <td>#27502 已包含此改动，无需重复合入</td>
           </tr>
           <tr>
             <td><span class="chip info">P2</span></td>
@@ -1043,9 +1035,9 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
     </div>
     <p>① Core 与 ② Connector Scheduler 在同一进程。Core 标记跳过外部读取时，插件也必须放弃回搬。② 与 ③ Worker 分处不同进程，双方需要用相同的全局 Mamba 块大小构造 Mooncake 键。#27502 同时处理这两条路径。</p>
 
-    <figure id="fig-roles" data-role="27541">
+    <figure id="fig-roles" data-role="retry">
       <div class="toggle-bar" role="group" aria-label="切换三层角色脱节视图">
-        <button type="button" data-role-target="27541" aria-pressed="true">失败重算（① ↔ ② 同进程）</button>
+        <button type="button" data-role-target="retry" aria-pressed="true">失败重算（① ↔ ② 同进程）</button>
         <button type="button" data-role-target="keys" aria-pressed="false">Mooncake 建键（② ↔ ③ 跨进程）</button>
       </div>
       <div class="frame">
@@ -1080,7 +1072,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <text class="svg-lbl" x="618" y="178">• 算完自拼写入 Key 写外池</text>
           <text class="svg-sub" x="618" y="200">→ 独立读取全局解析规格</text>
 
-          <g class="only-27541">
+          <g class="only-retry">
             <path class="ve-e is-hot" d="M276 134 H308"/>
             <path class="ve-e is-hot" d="M548 168 H604"/>
             <rect class="box-risk" x="18" y="242" width="844" height="54" rx="6"/>
@@ -1444,7 +1436,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <div class="kb-card">
         <span class="chip info">知识点 5 · 三层角色边界与跳读保护</span>
         <h3>区分 vLLM Core、Connector Scheduler 与 Connector Worker</h3>
-        <p>#27502 关闭共享布局的本地 HBM 查找，不会设置 <code>skip_reading_external_kv</code>。即使全局开启前缀缓存，外部加载失败后重试或请求限制前缀复用时，Core 也会设置此标志。移植自 #27541 的逻辑会先清除旧计划，再跳过 GVA 和块键查询，让 Core 重算。</p>
+        <p>#27502 关闭共享布局的本地 HBM 查找，不会设置 <code>skip_reading_external_kv</code>。即使全局开启前缀缓存，外部加载失败后重试或请求限制前缀复用时，Core 也会设置此标志。Connector 会先清除旧计划，再跳过 GVA 和块键查询，让 Core 重算。</p>
         <div class="kb-rule">不变量：Core 拒读即零副作用短路，控制面与数据面严格对齐</div>
       </div>
 
@@ -1461,7 +1453,6 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
     <p class="ve-label caps">Sources · GitHub Pull Requests</p>
     <ul>
       <li><code>#27502</code>（P0 · 方案 B 主推 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27502">https://github.com/vllm-project/vllm-ascend/pull/27502</a></li>
-      <li><code>#27541</code>（独立来源，保护逻辑已纳入 #27502）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27541">查看重算保护测试</a></li>
       <li><code>#27553</code>（已合并 · 方案 B 回移 v0.34.0 · Merged）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27553">https://github.com/vllm-project/vllm-ascend/pull/27553</a></li>
       <li><code>#27064</code>（P2 跨仓 · MemCache 过期 GVA，需配 MemCache/MemFabric PR · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27064">https://github.com/vllm-project/vllm-ascend/pull/27064</a></li>
       <li><code>#27496</code>（P2 社区 · PP Cache Group 归属分片，与 #27502 空组重叠 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27496">https://github.com/vllm-project/vllm-ascend/pull/27496</a></li>
