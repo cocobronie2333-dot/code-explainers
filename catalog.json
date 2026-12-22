@@ -435,6 +435,29 @@
         "vllm": "82a2e12f8",
         "vllm-ascend": "b8b08b0d2"
       }
+    },
+    {
+      "slug": "layerwise-offload-pr-priority-guide",
+      "category": "code",
+      "title": "Layerwise Offload × APC 冲突：PR 优先级与机制全景",
+      "summary": "评估 #27502、#27632（合并原 #27542+#27554）、#27541、#27553、#27064、#27496 与 #27493 的必要性与务实修复优先级；配交互式场景 PR 选型器、方案 B/A 对比、vLLM Core/Connector/Worker 三层角色图、128 vs 1152 与 64 vs 1152 错位对照、PP 物理复用异构演进，以及 #27064 先取 GVA 后按 Key 加租竞态时序图。",
+      "tags": [
+        "vLLM-Ascend",
+        "Layerwise",
+        "Offload",
+        "KV-Pool",
+        "APC",
+        "PP",
+        "Mooncake",
+        "MemCache",
+        "PR-27502",
+        "PR-27632"
+      ],
+      "updated": "2026-12-22",
+      "source_revisions": {
+        "vllm-ascend": "bde002ec9a",
+        "vllm": "99330f377dc502ffdfeec5a9912aa884f61cf871"
+      }
     }
   ],
   "references": [
