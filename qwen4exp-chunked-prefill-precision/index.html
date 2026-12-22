@@ -1051,7 +1051,7 @@
         <div class="sec-title-wrap">
           <span class="sec-num">04</span>
           <div>
-            <h2>涉及到的 8 个核心底层知识点（交互式图解）</h2>
+            <h2>涉及到的 9 个核心底层知识点（交互式图解）</h2>
             <p class="sec-sub">动手点按与拖动，彻底吃透精度定位背后的浮点计算、多卡通信与混合架构原理</p>
           </div>
         </div>
@@ -1355,6 +1355,61 @@
             <text x="364" y="196" fill="var(--success)" font-size="12" font-weight="700">→ 实测 10 次输出唯一指纹（1, 1, 1, 1 稳定）</text>
           </svg>
         </div>
+
+        <!-- Exact Python -> HCCL Call Stack Box -->
+        <div class="subcard" style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;">
+          <strong>源码调用链澄清：<code>torch.distributed.all_reduce</code> 也是 HCCL 吗？<code>tensor_model_parallel_all_reduce</code> 如何走到 <code>NPUCommunicator</code>？</strong>
+          <div style="color:var(--muted);line-height:1.65;">
+            • <strong>两条路径殊途同归，底层都是 HCCL</strong>：在 Ascend NPU 上进程组后端为 <code>hccl</code>（<code>torch_npu</code> 的 <code>ProcessGroupHCCL</code>），所以 <code>torch.distributed.all_reduce</code> 直接调用 CANN <code>HcclAllReduce</code>。<br />
+            • <strong>为什么基线共享专家“绕过了第一次替换”</strong>：只是跳过了 Python 层的 <code>NPUCommunicator.all_reduce</code> 封装（未开量化通信时，<code>NPUCommunicator.all_reduce</code> 调父类 <code>DeviceCommunicatorBase.all_reduce</code>，最终同样落回 <code>dist.all_reduce</code>）。最新 main 已统一改回调用 <code>tensor_model_parallel_all_reduce</code>。
+          </div>
+          <div class="svg-scroll">
+            <svg viewBox="0 0 760 154" style="min-width:600px;" aria-label="Python 到 CANN HCCL 的 AllReduce 调用链图">
+              <!-- Top main chain -->
+              <rect x="6" y="16" width="136" height="44" rx="6" fill="var(--card)" stroke="var(--border)" />
+              <text x="74" y="34" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">tp_all_reduce</text>
+              <text x="74" y="50" text-anchor="middle" fill="var(--muted)" font-size="12">comm_op.py:12</text>
+
+              <line x1="142" y1="38" x2="160" y2="38" stroke="var(--border)" stroke-width="1.5" />
+              <polygon points="160,34 167,38 160,42" fill="var(--border)" />
+
+              <rect x="168" y="16" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--primary)" />
+              <text x="243" y="34" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">NPUCommunicator</text>
+              <text x="243" y="50" text-anchor="middle" fill="var(--muted)" font-size="12">npu_comm.py:100</text>
+
+              <line x1="318" y1="38" x2="336" y2="38" stroke="var(--border)" stroke-width="1.5" />
+              <polygon points="336,34 343,38 336,42" fill="var(--border)" />
+
+              <rect x="344" y="16" width="144" height="44" rx="6" fill="var(--card)" stroke="var(--border)" />
+              <text x="416" y="34" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">DeviceCommBase</text>
+              <text x="416" y="50" text-anchor="middle" fill="var(--muted)" font-size="12">base_comm.py:253</text>
+
+              <line x1="488" y1="38" x2="506" y2="38" stroke="var(--border)" stroke-width="1.5" />
+              <polygon points="506,34 513,38 506,42" fill="var(--border)" />
+
+              <rect x="514" y="12" width="116" height="52" rx="6" fill="var(--warning)" fill-opacity="0.14" stroke="var(--warning)" stroke-width="1.4" />
+              <text x="572" y="33" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">torch.dist</text>
+              <text x="572" y="51" text-anchor="middle" fill="var(--fg)" font-size="12">all_reduce</text>
+
+              <line x1="630" y1="38" x2="648" y2="38" stroke="var(--error)" stroke-width="1.6" />
+              <polygon points="648,34 655,38 648,42" fill="var(--error)" />
+
+              <rect x="656" y="12" width="98" height="52" rx="6" fill="var(--error)" fill-opacity="0.14" stroke="var(--error)" stroke-width="1.5" />
+              <text x="705" y="33" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">CANN HCCL</text>
+              <text x="705" y="51" text-anchor="middle" fill="var(--fg)" font-size="12">HcclAllReduce</text>
+
+              <!-- Bottom bypass path -->
+              <rect x="168" y="96" width="260" height="44" rx="6" fill="var(--error)" fill-opacity="0.10" stroke="var(--error)" stroke-dasharray="4 3" />
+              <text x="298" y="115" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">基线 b8b08b0d2 共享专家归约</text>
+              <text x="298" y="131" text-anchor="middle" fill="var(--muted)" font-size="12">register_custom_ops.py 跳过 NPUCommunicator</text>
+
+              <path d="M428,118 L572,118 L572,70" fill="none" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="4 3" />
+              <polygon points="568,72 572,65 576,72" fill="var(--error)" />
+              <text x="502" y="110" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="600">直插汇聚</text>
+              <text x="650" y="122" text-anchor="middle" fill="var(--success)" font-size="12">注：最新 main 已统一走上路</text>
+            </svg>
+          </div>
+        </div>
       </div>
 
       <!-- Knowledge 7: Principle Diagram 2 (Skinny BF16 GEMM Rounding Chain) -->
@@ -1475,6 +1530,128 @@
 
             <text x="24" y="206" fill="var(--muted)" font-size="12">再叠加纯文本用例 Δ≈0 临界分差 + 尾块 T=12/268 触发 HCCL 抖动 → 直接掀翻首 token</text>
           </svg>
+        </div>
+      </div>
+
+      <!-- Knowledge 9: Not Only Qwen Uses Mamba — 4-Tier Risk Matrix -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 9 · 模型生态全景</div>
+          <h3>只有 Qwen 会用到 Mamba 吗？哪些模型可能复现上述两类精度问题？</h3>
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);">
+          <strong>不是只有 Qwen。</strong>在当前 <code>vllm</code>（<code>65ada0c40</code>）源码中，采用 Mamba / Mamba-2 / GDN / KDA / 线性注意力混合架构的模型家族已超过 <strong>15 个</strong>（Nemotron-H、Jamba、Granite-MoE-Hybrid、Falcon-H1、Zamba2、OLMo-Hybrid、Bailing-MoE-Linear、MiniMax、Kimi/GLM5Next KDA、Alice-AI、InternS2-Mobius 等）。是否容易复现，取决于命中了几项触发条件，按风险分为 <strong>4 个梯队</strong>：
+        </p>
+
+        <!-- 4-Tier Risk Visual Ladder SVG -->
+        <div class="subcard svg-scroll">
+          <svg viewBox="0 0 760 212" style="min-width:600px;" aria-label="四梯队模型复现风险阶梯图">
+            <!-- Header labels -->
+            <text x="14" y="18" fill="var(--muted)" font-size="12" font-weight="700">风险梯队</text>
+            <text x="150" y="18" fill="var(--muted)" font-size="12" font-weight="700">命中的放大机制条（叠加越多，越易把 1 ULP 翻成首字变化）</text>
+            <text x="536" y="18" fill="var(--muted)" font-size="12" font-weight="700">代表模型</text>
+
+            <!-- Tier 1 -->
+            <rect x="10" y="28" width="740" height="40" rx="7" fill="var(--error)" fill-opacity="0.10" stroke="var(--error)" />
+            <text x="22" y="53" fill="var(--error)" font-size="12" font-weight="700">T1 极高风险</text>
+            <rect x="146" y="36" width="88" height="24" rx="4" fill="var(--error)" fill-opacity="0.22" stroke="var(--error)" />
+            <text x="190" y="52" text-anchor="middle" fill="var(--fg)" font-size="12">HCCL 短包</text>
+            <rect x="240" y="36" width="90" height="24" rx="4" fill="var(--warning)" fill-opacity="0.25" stroke="var(--warning)" />
+            <text x="285" y="52" text-anchor="middle" fill="var(--fg)" font-size="12">gate (N=1)</text>
+            <rect x="336" y="36" width="92" height="24" rx="4" fill="var(--warning)" fill-opacity="0.25" stroke="var(--warning)" />
+            <text x="382" y="52" text-anchor="middle" fill="var(--fg)" font-size="12">in_proj_ba</text>
+            <rect x="434" y="36" width="88" height="24" rx="4" fill="var(--error)" fill-opacity="0.22" stroke="var(--error)" />
+            <text x="478" y="52" text-anchor="middle" fill="var(--fg)" font-size="12">递归状态 S_t</text>
+            <text x="536" y="52" fill="var(--fg)" font-size="12" font-weight="600">Qwen4Exp / 3-Next / 3.5-MoE</text>
+
+            <!-- Tier 2 -->
+            <rect x="10" y="74" width="740" height="40" rx="7" fill="var(--warning)" fill-opacity="0.10" stroke="var(--warning)" />
+            <text x="22" y="99" fill="var(--warning)" font-size="12" font-weight="700">T2 高风险</text>
+            <rect x="146" y="82" width="88" height="24" rx="4" fill="var(--error)" fill-opacity="0.18" stroke="var(--error)" />
+            <text x="190" y="98" text-anchor="middle" fill="var(--fg)" font-size="12">HCCL 短包</text>
+            <rect x="240" y="82" width="90" height="24" rx="4" fill="var(--card)" stroke="var(--border)" stroke-dasharray="3 2" />
+            <text x="285" y="98" text-anchor="middle" fill="var(--muted)" font-size="12">无 MoE 门</text>
+            <rect x="336" y="82" width="92" height="24" rx="4" fill="var(--warning)" fill-opacity="0.25" stroke="var(--warning)" />
+            <text x="382" y="98" text-anchor="middle" fill="var(--fg)" font-size="12">in_proj_ba</text>
+            <rect x="434" y="82" width="88" height="24" rx="4" fill="var(--error)" fill-opacity="0.18" stroke="var(--error)" />
+            <text x="478" y="98" text-anchor="middle" fill="var(--fg)" font-size="12">递归状态 S_t</text>
+            <text x="536" y="98" fill="var(--fg)" font-size="12">Qwen3.5-Dense / OLMo-Hybrid</text>
+
+            <!-- Tier 3 -->
+            <rect x="10" y="120" width="740" height="40" rx="7" fill="var(--primary)" fill-opacity="0.08" stroke="var(--primary)" />
+            <text x="22" y="145" fill="var(--primary)" font-size="12" font-weight="700">T3 中风险</text>
+            <rect x="146" y="128" width="88" height="24" rx="4" fill="var(--error)" fill-opacity="0.16" stroke="var(--error)" />
+            <text x="190" y="144" text-anchor="middle" fill="var(--fg)" font-size="12">HCCL 短包</text>
+            <rect x="240" y="128" width="188" height="24" rx="4" fill="var(--primary)" fill-opacity="0.16" stroke="var(--primary)" />
+            <text x="334" y="144" text-anchor="middle" fill="var(--fg)" font-size="12">dt_proj / KDA 或单共享门控</text>
+            <rect x="434" y="128" width="88" height="24" rx="4" fill="var(--primary)" fill-opacity="0.16" stroke="var(--primary)" />
+            <text x="478" y="144" text-anchor="middle" fill="var(--fg)" font-size="12">部分含 S_t</text>
+            <text x="536" y="144" fill="var(--fg)" font-size="12">Jamba / Nemotron-H / GLM5Next</text>
+
+            <!-- Tier 4 -->
+            <rect x="10" y="166" width="740" height="40" rx="7" fill="var(--success)" fill-opacity="0.08" stroke="var(--success)" />
+            <text x="22" y="191" fill="var(--success)" font-size="12" font-weight="700">T4 低 / 普适</text>
+            <rect x="146" y="174" width="88" height="24" rx="4" fill="var(--error)" fill-opacity="0.14" stroke="var(--error)" />
+            <text x="190" y="190" text-anchor="middle" fill="var(--fg)" font-size="12">仅 HCCL 短包</text>
+            <rect x="240" y="174" width="282" height="24" rx="4" fill="var(--success)" fill-opacity="0.14" stroke="var(--success)" />
+            <text x="381" y="190" text-anchor="middle" fill="var(--success)" font-size="12">KV Cache 逐位隔离 · 抗扰动裕度高 ✓</text>
+            <text x="536" y="190" fill="var(--fg)" font-size="12">GLM-5.3 / DeepSeek / Llama</text>
+          </svg>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>风险梯队</th>
+                <th>代表模型（源码定位）</th>
+                <th>命中的底层机制</th>
+                <th>复现可能性与状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-red">
+                <td><strong class="txt-error">第一梯队（极高）</strong><br /><span class="muted">双根因 + 双门控 + 递归状态全中</span></td>
+                <td>
+                  • <strong>Qwen4Exp / Qwen3.8-Flash-Next</strong><br />
+                  • <strong>Qwen3-Next</strong>（<code>qwen3_next.py:214</code>）、<strong>Qwen3.5-MoE / VL</strong>（<code>qwen3_5.py:227</code>）<br />
+                  • <strong>Alice-AI</strong>（<code>alice_ai.py:244</code>）、<strong>InternS2-Mobius</strong>（<code>interns2_mobius.py:152</code>）
+                </td>
+                <td>同时命中：① TP BF16 AllReduce；② <code>shared_expert_gate</code>（N=1 标量门控）；③ 线性/递归注意力状态（Qwen 系走 <code>in_proj_ba</code> + GDN）</td>
+                <td><strong>Qwen4Exp 已实测复现</strong>；其余模型源码确认同结构，在长上下文分块 + 临界分差用例下<strong>最易同时复现两类问题</strong>（待实测）</td>
+              </tr>
+              <tr class="row-amber">
+                <td><strong class="txt-warning">第二梯队（高）</strong><br /><span class="muted">有 <code>in_proj_ba</code> + 递归状态，无共享门控</span></td>
+                <td>
+                  • <strong>Qwen3.5-Dense</strong><br />
+                  • <strong>OLMo-Hybrid</strong>（<code>olmo_hybrid.py:302-303</code>）<br />
+                  • <strong>MiniCPM-V 4.6</strong>（<code>minicpmv4_6.py:1178</code>）
+                </td>
+                <td>命中 GDN <code>in_proj_ba</code> 极瘦 BF16 门控 + 递归状态 <code>S_t</code> 长程累积 + TP AllReduce</td>
+                <td>少了 MoE 的 <code>shared_expert_gate</code>，但仍存在 <code>in_proj_ba</code> 跨分块舍入与 HCCL 短包抖动，<strong>高概率可复现波动与跨分块偏差</strong></td>
+              </tr>
+              <tr class="row-blue">
+                <td><strong class="txt-primary">第三梯队（中）</strong><br /><span class="muted">其他 Mamba/KDA 混合，或仅含共享门控</span></td>
+                <td>
+                  • <strong>Mamba/Mamba2 混合</strong>：Nemotron-H、Jamba、Granite-MoE-Hybrid、Falcon-H1、Zamba2、Bailing-MoE-Linear/v3<br />
+                  • <strong>KDA / 线性混合</strong>：GLM5Next（独立 KDA）、MiniMax-M2<br />
+                  • <strong>纯 Attention + 共享门控</strong>：启用共享门控的 Qwen3-MoE（<code>qwen3_moe.py:187</code>）
+                </td>
+                <td>Mamba/KDA 混合同样具有递归状态 <code>S_t</code> 放大效应（对 <code>dt_proj</code> / 门控舍入与 HCCL 抖动更敏感）；Qwen3-MoE 命中 <code>shared_expert_gate</code> 与共享专家归约但无递归状态</td>
+                <td><strong>可能复现部分现象</strong>（尤其 TP 短尾块下的 logprob 波动），但算子路径不同，<strong>需按实际路径验证，不可直接外推</strong></td>
+              </tr>
+              <tr>
+                <td><strong class="txt-success">第四梯队（低 / 普适）</strong><br /><span class="muted">纯 Transformer（Dense / MLA / 路由 MoE）</span></td>
+                <td>• <strong>GLM-5.3</strong>、<strong>DeepSeek-V3/R1</strong>、<strong>Llama / Qwen3-Dense</strong> 等</td>
+                <td>仅在 TP &gt; 1 + 短尾块时触发根因 ①（默认 HCCL 短张量 BF16 AllReduce 末位跳动）；无递归状态累积，KV Cache 逐位隔离</td>
+                <td>底层 logprob 仍可出现极微抖动（如 GLM-5.3 A3 完整 PR 复测第 6 token 曾从 3155 变 576），但<strong>抗扰动裕度高，极少仅靠 1 ULP 翻首字</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="subcard" style="font-size:12px;color:var(--muted);line-height:1.65;">
+          <strong>两句话速判：</strong><br />
+          1. <strong>复现“重复跑分数乱抖”（根因 ①）</strong>：昇腾上只要 <code>TP &gt; 1</code> + Chunked Prefill 出现短尾块且未开 <code>HCCL_DETERMINISTIC=strict</code>，<strong>几乎所有模型都有概率出现 logprob 波动</strong>，递归状态模型最易放大成首 token 翻转。<br />
+          2. <strong>复现“换前缀分块答案稳定翻转”（根因 ②）</strong>：重点关注<strong>同时含极瘦 BF16 门控投影（<code>shared_expert_gate</code> / <code>in_proj_ba</code> / <code>dt_proj</code>）+ 递归隐藏状态</strong>的混合架构，首当其冲即 Qwen4Exp / Qwen3-Next / Qwen3.5 家族及同类 GDN/Mamba 混合模型。
         </div>
       </div>
     </section>
