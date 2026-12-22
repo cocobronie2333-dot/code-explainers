@@ -1241,6 +1241,69 @@
             <text x="464" y="193" fill="var(--muted)" font-size="12">黄框：矩阵行数敏感投影（跨分块舍入差异源）</text>
           </svg>
         </div>
+
+        <!-- Code Location & Generic vs Qwen-Specific Breakdown Table -->
+        <div class="subcard" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="font-size:13px;">图中红框 / 黄框对应的精确代码位置与归属（通用代码 vs Qwen 专属代码）</strong>
+            <span class="mono muted" style="font-size:12px;">核对版本：vllm 65ada0c40 · vllm-ascend c73ff0c004（并标注基线 b8b08b0d2 差异）</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>图中标注</th>
+                  <th>精确代码位置（定义 / 前向 / 底层算子）</th>
+                  <th>代码归属</th>
+                  <th>波及范围说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="row-red">
+                  <td><strong class="txt-error">红框 ①a</strong><br /><code>out_proj</code><br />BF16 AllReduce</td>
+                  <td>
+                    • 调用入口：<code>vllm_ascend/attention/gdn.py:230-238</code>（<code>HeadParallelRowLinear</code>），<code>:611</code>（<code>self.out_proj(...)</code>）<br />
+                    • 底层通信：<code>vllm_ascend/distributed/device_communicators/npu_communicator.py:100-103</code>（<code>NPUCommunicator.all_reduce</code> → HCCL）
+                  </td>
+                  <td><span class="stage-tag tag-blue" style="margin:0;">通用通信代码</span><div class="muted" style="font-size:12px;margin-top:4px;">入口在 GDN，核心归约全模型共用</div></td>
+                  <td>所有 TP 多卡模型（Dense / MoE / MLA / GDN）的 <code>RowParallelLinear</code> 输出投影在短尾块下均走此路径。</td>
+                </tr>
+                <tr class="row-red">
+                  <td><strong class="txt-error">红框 ①b</strong><br />共享专家归约<br /><code>torch.dist.all_reduce</code></td>
+                  <td>
+                    • 自定义算子：<code>vllm_ascend/ops/register_custom_ops.py:174-181</code>（<code>_maybe_all_reduce_shared_expert_impl</code>，注册名 <code>maybe_all_reduce_shared_expert</code> <code>:277-278</code>）<br />
+                    • 实验基线 <code>b8b08b0d2</code> 经 <code>_tensor_model_parallel_all_reduce_inplace</code> 直调 <code>torch.distributed.all_reduce</code>（绕过 <code>NPUCommunicator</code>）；最新 main 已统一走 <code>tensor_model_parallel_all_reduce</code>
+                  </td>
+                  <td><span class="stage-tag tag-blue" style="margin:0;">通用 MoE 通信代码</span><div class="muted" style="font-size:12px;margin-top:4px;">vLLM-Ascend 公共算子，非 Qwen 专属</div></td>
+                  <td>所有在 Ascend 上走“MC2 / AllToAll 路由专家 + 独立 TP 共享专家”的 MoE 模型均会经过此归约点。</td>
+                </tr>
+                <tr class="row-amber">
+                  <td><strong class="txt-warning">黄框 ②a</strong><br /><code>shared_expert_gate</code><br />标量门控（N=1）</td>
+                  <td>
+                    • 定义：<code>vllm/model_executor/models/qwen3_next.py:214-220</code>（<code>Qwen3NextSparseMoeBlock</code> 中 <code>ReplicatedLinear(2560, 1, quant_config=None)</code>）<br />
+                    • 前向：<code>vllm/model_executor/models/qwen3_moe.py:134-135</code>（<code>F.sigmoid(self.expert_gate(x)[0]) * out</code>）<br />
+                    • 底层 GEMM：<code>vllm_ascend/ops/linear.py:146</code>（<code>unquantized_gemm</code>）
+                  </td>
+                  <td><span class="stage-tag tag-amber" style="margin:0;">Qwen 专属模块</span><div class="muted" style="font-size:12px;margin-top:4px;">底层 BF16 GEMM 通用，结构为 Qwen 专属</div></td>
+                  <td>复用于 <strong>Qwen4Exp / Qwen3.8-Flash-Next、Qwen3-Next、Qwen3.5-MoE</strong> 及启用共享专家门控的 Qwen3-MoE；GLM5Next 未见同名门控。</td>
+                </tr>
+                <tr class="row-amber">
+                  <td><strong class="txt-warning">黄框 ②b</strong><br /><code>in_proj_ba</code><br />GDN 门控（每卡 N=24）</td>
+                  <td>
+                    • 定义：<code>vllm_ascend/attention/gdn.py:217-223</code>（<code>HeadParallelMergedColumnLinear(2560, [num_v_heads]*2)</code>）<br />
+                    • 前向：<code>vllm_ascend/attention/gdn.py:548 / 562 / 569</code>（<code>self.in_proj_ba(hidden_states)</code> → <code>qwen_gdn_attention_core</code> <code>:592</code>）<br />
+                    • 底层 GEMM：<code>vllm_ascend/ops/linear.py:146</code>（<code>unquantized_gemm</code>）
+                  </td>
+                  <td><span class="stage-tag tag-amber" style="margin:0;">Qwen GDN 专属</span><div class="muted" style="font-size:12px;margin-top:4px;">底层 BF16 GEMM 通用，投影与门控为 Qwen GDN 专属</div></td>
+                  <td>复用于 <strong>Qwen4Exp / Qwen3.8-Flash-Next、Qwen3-Next、Qwen3.5-MoE、Qwen3.5-Dense</strong>；GLM5Next 使用独立 KDA 实现。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.6;">
+            <strong>一句话区分归属：</strong><strong class="txt-error">两个红框（非确定性波动源）属于通用通信代码</strong>（所有 TP 多卡 / Ascend MoE 模型共用）；<strong class="txt-warning">两个黄框（跨分块舍入分叉源）的模型结构属于 Qwen 系列专属代码</strong>（虽然最底层都调用通用的 <code>unquantized_gemm</code> BF16 矩阵乘，但“极瘦门控形状 N=1/24 + 乘性/指数状态门控”是 Qwen3-Next / 3.5 / 4Exp 家族特有的放大结构）。
+          </div>
+        </div>
       </div>
 
       <!-- Knowledge 6: Principle Diagram 1 (HCCL Small vs Large Payload) -->

@@ -416,7 +416,7 @@
       "slug": "qwen4exp-chunked-prefill-precision",
       "category": "code",
       "title": "Qwen4Exp 分块 Prefill 精度异常：场景、排查、结论与核心知识图鉴",
-      "summary": "按发现场景、四阶段实验排查、最终结论与核心知识点顺序，图文拆解 Qwen4Exp 分块 Prefill 首 token 在 7 与 EOS 间翻转的两类独立根因：短张量 BF16 HCCL AllReduce（out_proj 与 MoE 共享专家绕过路径）非确定性波动，以及前缀行数改变触发 shared_expert_gate 与 GDN in_proj_ba 的 BF16 临界舍入差异；补充 HCCL 大小包分流、瘦矩阵 BF16 舍入链及 GDN vs Attention 误差传播三张深度原理图。",
+      "summary": "按发现场景、四阶段实验排查、最终结论与核心知识点顺序，图文拆解 Qwen4Exp 分块 Prefill 首 token 在 7 与 EOS 间翻转的两类独立根因：短张量 BF16 HCCL AllReduce（out_proj 与 MoE 共享专家绕过路径）非确定性波动，以及前缀行数改变触发 shared_expert_gate 与 GDN in_proj_ba 的 BF16 临界舍入差异；含三张深度原理图及红/黄框精确代码位置与通用/Qwen专属归属标注。",
       "tags": [
         "Qwen4Exp",
         "vLLM-Ascend",
