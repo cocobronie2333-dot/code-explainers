@@ -1051,7 +1051,7 @@
         <div class="sec-title-wrap">
           <span class="sec-num">04</span>
           <div>
-            <h2>涉及到的 5 个核心底层知识点（交互式图解）</h2>
+            <h2>涉及到的 8 个核心底层知识点（交互式图解）</h2>
             <p class="sec-sub">动手点按与拖动，彻底吃透精度定位背后的浮点计算、多卡通信与混合架构原理</p>
           </div>
         </div>
@@ -1239,6 +1239,178 @@
             <text x="134" y="193" fill="var(--muted)" font-size="12">红框：短张量 BF16 AllReduce 抖动点（开 strict 消除）</text>
             <rect x="446" y="182" width="12" height="12" rx="2" fill="var(--warning-soft)" stroke="var(--warning)" />
             <text x="464" y="193" fill="var(--muted)" font-size="12">黄框：矩阵行数敏感投影（跨分块舍入差异源）</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Knowledge 6: Principle Diagram 1 (HCCL Small vs Large Payload) -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 6 · 深度原理图 ①</div>
+          <h3>大包与小包的通信区别：CANN HCCL 集合通信库如何按 Payload 分流？</h3>
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);">
+          无论是 <code>NPUCommunicator.all_reduce</code> 还是共享专家直接调用的 <code>torch.distributed.all_reduce</code>，最终都落到昇腾 CANN 的 <strong>HCCL（<code>HcclAllReduce</code>）</strong>。HCCL 会依据张量大小（Payload）在“延迟优先的动态归约”与“带宽优先的固定切片流水线”之间切换：
+        </p>
+        <div class="subcard svg-scroll">
+          <svg viewBox="0 0 680 232" style="min-width:520px;" aria-label="HCCL 大小包通信分流原理图">
+            <!-- Top stack -->
+            <rect x="14" y="8" width="190" height="36" rx="6" fill="var(--card)" stroke="var(--border)" />
+            <text x="109" y="30" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">NPUCommunicator / torch.dist</text>
+            <line x1="204" y1="26" x2="236" y2="26" stroke="var(--border)" stroke-width="1.5" />
+            <polygon points="236,22 243,26 236,30" fill="var(--border)" />
+
+            <rect x="244" y="6" width="212" height="40" rx="6" fill="var(--primary)" fill-opacity="0.14" stroke="var(--primary)" stroke-width="1.4" />
+            <text x="350" y="23" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">CANN HCCL 集合通信库</text>
+            <text x="350" y="39" text-anchor="middle" fill="var(--fg)" font-size="12">HcclAllReduce (AIV 模式算法选择)</text>
+
+            <line x1="456" y1="26" x2="486" y2="26" stroke="var(--success)" stroke-width="1.5" />
+            <polygon points="486,22 493,26 486,30" fill="var(--success)" />
+            <rect x="494" y="8" width="174" height="36" rx="6" fill="var(--success)" fill-opacity="0.12" stroke="var(--success)" />
+            <text x="581" y="30" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="600">strict: 强制固定归约序</text>
+
+            <!-- Branch down from HCCL -->
+            <path d="M350,46 L350,66 L170,66 L170,82" fill="none" stroke="var(--error)" stroke-width="1.5" />
+            <polygon points="166,80 170,87 174,80" fill="var(--error)" />
+            <path d="M350,46 L350,66 L510,66 L510,82" fill="none" stroke="var(--success)" stroke-width="1.5" />
+            <polygon points="506,80 510,87 514,80" fill="var(--success)" />
+
+            <!-- Left box: Small payload -->
+            <rect x="14" y="88" width="316" height="134" rx="8" fill="var(--error)" fill-opacity="0.08" stroke="var(--error)" />
+            <text x="28" y="109" fill="var(--error)" font-size="12" font-weight="700">小包路径（延迟优先 · Latency-Bound）</text>
+            <text x="28" y="130" fill="var(--fg)" font-size="12">• T=12 → 60 KB ｜ T=64 → 320 KB ｜ T=268 → 1.3 MB</text>
+            <text x="28" y="151" fill="var(--fg)" font-size="12">• 默认走低延迟直连 / 动态抢占归约，先到先累加</text>
+            <text x="28" y="172" fill="var(--fg)" font-size="12">• 浮点不满足结合律：(a+b)+c ≠ a+(b+c)</text>
+            <text x="28" y="196" fill="var(--error)" font-size="12" font-weight="700">→ 实测 30 次裂出 6 ~ 16 种位级指纹（BF16 末位跳动）</text>
+
+            <!-- Right box: Large payload -->
+            <rect x="350" y="88" width="318" height="134" rx="8" fill="var(--success)" fill-opacity="0.08" stroke="var(--success)" />
+            <text x="364" y="109" fill="var(--success)" font-size="12" font-weight="700">大包路径（带宽优先 · Bandwidth-Bound）</text>
+            <text x="364" y="130" fill="var(--fg)" font-size="12">• T=8,192 → 40 MB（整段 16,396 → 80 MB）</text>
+            <text x="364" y="151" fill="var(--fg)" font-size="12">• 切换至固定切片流水线（Ring / 固定树归约）</text>
+            <text x="364" y="172" fill="var(--fg)" font-size="12">• 每个切片的 rank 累加次序天然固定</text>
+            <text x="364" y="196" fill="var(--success)" font-size="12" font-weight="700">→ 实测 10 次输出唯一指纹（1, 1, 1, 1 稳定）</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Knowledge 7: Principle Diagram 2 (Skinny BF16 GEMM Rounding Chain) -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 7 · 深度原理图 ②</div>
+          <h3>瘦矩阵 BF16 舍入放大链：shared_expert_gate（N=1）与 in_proj_ba（N=24）</h3>
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);">
+          两处投影均为极瘦的 BF16 矩阵乘：行数 <code>M</code> 变化引发底层 GEMM Tiling/Split-K 改变，产生约 <code>10⁻⁷</code> 级累加尾差；当某行真值恰好撞上 BF16 舍入中点时，尾差被瞬间放大约 <strong>38,000 倍</strong>成 1 ULP 跳变，再经标量乘子与状态门控级联扩散：
+        </p>
+        <div class="subcard svg-scroll">
+          <svg viewBox="0 0 680 236" style="min-width:540px;" aria-label="瘦矩阵 BF16 舍入放大链原理图">
+            <!-- Step 1 -->
+            <rect x="10" y="12" width="152" height="100" rx="7" fill="var(--card)" stroke="var(--border)" />
+            <text x="86" y="32" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">1. 极瘦 BF16 GEMM</text>
+            <text x="86" y="53" text-anchor="middle" fill="var(--fg)" font-size="12">输入 [M, 2560]</text>
+            <text x="86" y="72" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="600">M = 8064 vs 16128</text>
+            <text x="86" y="92" text-anchor="middle" fill="var(--muted)" font-size="12">gate N=1 / ba N=24</text>
+
+            <line x1="162" y1="62" x2="180" y2="62" stroke="var(--border)" stroke-width="1.5" />
+            <polygon points="180,58 187,62 180,66" fill="var(--border)" />
+
+            <!-- Step 2 -->
+            <rect x="188" y="12" width="148" height="100" rx="7" fill="var(--card)" stroke="var(--border)" />
+            <text x="262" y="32" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">2. Tiling/Split-K 变化</text>
+            <text x="262" y="53" text-anchor="middle" fill="var(--fg)" font-size="12">M 改变 → 核函数切分变</text>
+            <text x="262" y="73" text-anchor="middle" fill="var(--fg)" font-size="12">K=2560 累加序微变</text>
+            <text x="262" y="94" text-anchor="middle" fill="var(--muted)" font-size="12">FP32 尾差约 10⁻⁷</text>
+
+            <line x1="336" y1="62" x2="354" y2="62" stroke="var(--warning)" stroke-width="1.5" />
+            <polygon points="354,58 361,62 354,66" fill="var(--warning)" />
+
+            <!-- Step 3 -->
+            <rect x="362" y="12" width="154" height="100" rx="7" fill="var(--warning)" fill-opacity="0.12" stroke="var(--warning)" stroke-width="1.4" />
+            <text x="439" y="32" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">3. 撞击 BF16 舍入中点</text>
+            <text x="439" y="53" text-anchor="middle" fill="var(--fg)" font-size="12">行581 距中点 5.17e-8</text>
+            <text x="439" y="73" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">放大 ~38,000× !</text>
+            <text x="439" y="94" text-anchor="middle" fill="var(--fg)" font-size="12">→ 跳变 1 ULP (0.00195)</text>
+
+            <line x1="516" y1="62" x2="534" y2="62" stroke="var(--error)" stroke-width="1.5" />
+            <polygon points="534,58 541,62 534,66" fill="var(--error)" />
+
+            <!-- Step 4 -->
+            <rect x="542" y="12" width="128" height="100" rx="7" fill="var(--error)" fill-opacity="0.12" stroke="var(--error)" stroke-width="1.4" />
+            <text x="606" y="32" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">4. 门控级联放大</text>
+            <text x="606" y="53" text-anchor="middle" fill="var(--fg)" font-size="12">1 个标量 × 2560 维</text>
+            <text x="606" y="73" text-anchor="middle" fill="var(--fg)" font-size="12">27 处 g/β 进状态</text>
+            <text x="606" y="94" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">Δ: +0.625 → −0.25</text>
+
+            <!-- Bottom two cards detailing the two ops -->
+            <rect x="10" y="128" width="324" height="96" rx="7" fill="var(--card)" stroke="var(--border)" />
+            <text x="24" y="149" fill="var(--warning)" font-size="12" font-weight="700">shared_expert_gate (qwen3_next.py:214)</text>
+            <text x="24" y="170" fill="var(--fg)" font-size="12">• ReplicatedLinear(2560 → 1, quant_config=None)</text>
+            <text x="24" y="190" fill="var(--fg)" font-size="12">• 标量过 sigmoid 乘 2560 维共享专家输出</text>
+            <text x="24" y="210" fill="var(--muted)" font-size="12">• 第 581 行 1 个值跳变 → 该行 1,373 元素变化</text>
+
+            <rect x="346" y="128" width="324" height="96" rx="7" fill="var(--card)" stroke="var(--border)" />
+            <text x="360" y="149" fill="var(--warning)" font-size="12" font-weight="700">in_proj_ba (gdn.py:217)</text>
+            <text x="360" y="170" fill="var(--fg)" font-size="12">• HeadParallelMergedColumnLinear(2560 → TP4 每卡 24)</text>
+            <text x="360" y="190" fill="var(--fg)" font-size="12">• 生成写入率 β=σ(b) 与衰减门 g=−exp(A)·softplus(a)</text>
+            <text x="360" y="210" fill="var(--muted)" font-size="12">• L1 rank0 有 27/387,072 跳变 → 刻入递归状态 S_t</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Knowledge 8: Principle Diagram 3 (Standard Attention vs GDN Error Propagation) -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 8 · 深度原理图 ③</div>
+          <h3>为什么 Mamba / GDN 混合模型最容易把 1 ULP 误差炸成首 token 翻转？</h3>
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);">
+          底层 HCCL 短包归约与 BF16 舍入是通用现象，并非只有 Mamba 混合模型才会触发；但标准 Transformer 的 KV Cache 按 token 位置隔离，而 GDN 的压缩递归状态 <code>S_t</code> 会把单步微小误差一路向后滚雪球累积 15,800 步，形成远高于纯 Attention 的误差放大倍率：
+        </p>
+        <div class="subcard svg-scroll">
+          <svg viewBox="0 0 680 232" style="min-width:540px;" aria-label="标准 Attention 与 GDN 误差传播对比原理图">
+            <!-- Row 1: Standard Transformer -->
+            <rect x="10" y="10" width="660" height="96" rx="8" fill="var(--success)" fill-opacity="0.06" stroke="var(--success)" />
+            <text x="24" y="30" fill="var(--success)" font-size="12" font-weight="700">标准 Transformer（MLA / GQA）：KV Cache 逐位隔离，误差被 Softmax 稀释</text>
+
+            <rect x="24" y="42" width="76" height="32" rx="5" fill="var(--card)" stroke="var(--border)" />
+            <text x="62" y="62" text-anchor="middle" fill="var(--muted)" font-size="12">t = 580</text>
+            <rect x="108" y="42" width="96" height="32" rx="5" fill="var(--warning)" fill-opacity="0.22" stroke="var(--warning)" />
+            <text x="156" y="62" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">t = 581 (Δe)</text>
+            <rect x="212" y="42" width="84" height="32" rx="5" fill="var(--card)" stroke="var(--border)" />
+            <text x="254" y="62" text-anchor="middle" fill="var(--success)" font-size="12">t = 582 ✓</text>
+            <rect x="304" y="42" width="112" height="32" rx="5" fill="var(--card)" stroke="var(--border)" />
+            <text x="360" y="62" text-anchor="middle" fill="var(--success)" font-size="12">… t = 16,395 ✓</text>
+            <rect x="444" y="42" width="212" height="52" rx="6" fill="var(--card)" stroke="var(--success)" />
+            <text x="550" y="62" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">第 581 列不改写后续 KV 向量</text>
+            <text x="550" y="81" text-anchor="middle" fill="var(--muted)" font-size="12">若末步对其注意力≈0，误差基本归零</text>
+            <text x="24" y="94" fill="var(--muted)" font-size="12">注：同样可能发生 AllReduce 抖动，但抗扰动裕度更高，较少翻转首 token</text>
+
+            <!-- Row 2: Mamba / GDN Hybrid -->
+            <rect x="10" y="118" width="660" height="104" rx="8" fill="var(--error)" fill-opacity="0.07" stroke="var(--error)" />
+            <text x="24" y="138" fill="var(--error)" font-size="12" font-weight="700">Mamba / GDN 混合模型：递归压缩状态 S_t 跨 15,800 步滚雪球累积</text>
+
+            <rect x="24" y="150" width="70" height="32" rx="5" fill="var(--card)" stroke="var(--border)" />
+            <text x="59" y="170" text-anchor="middle" fill="var(--muted)" font-size="12">S_580</text>
+            <line x1="94" y1="166" x2="108" y2="166" stroke="var(--border)" stroke-width="1.5" />
+
+            <rect x="110" y="150" width="102" height="32" rx="5" fill="var(--warning)" fill-opacity="0.22" stroke="var(--warning)" />
+            <text x="161" y="170" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">S_581 (注入Δe)</text>
+            <line x1="212" y1="166" x2="226" y2="166" stroke="var(--error)" stroke-width="1.8" />
+
+            <rect x="228" y="150" width="84" height="32" rx="5" fill="var(--error)" fill-opacity="0.16" stroke="var(--error)" />
+            <text x="270" y="170" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="600">S_582 (污染)</text>
+            <line x1="312" y1="166" x2="326" y2="166" stroke="var(--error)" stroke-width="1.8" />
+
+            <rect x="328" y="150" width="96" height="32" rx="5" fill="var(--error)" fill-opacity="0.24" stroke="var(--error)" />
+            <text x="376" y="170" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">→ S_16395</text>
+
+            <rect x="444" y="148" width="212" height="62" rx="6" fill="var(--card)" stroke="var(--error)" />
+            <text x="550" y="167" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">S_t = e^(g_t)·S_(t-1) + β_t·…</text>
+            <text x="550" y="185" text-anchor="middle" fill="var(--fg)" font-size="12">门控(g, β) + 标量门控双重叠加</text>
+            <text x="550" y="202" text-anchor="middle" fill="var(--muted)" font-size="12">36层GDN×12层QSA 逐层级联放大</text>
+
+            <text x="24" y="206" fill="var(--muted)" font-size="12">再叠加纯文本用例 Δ≈0 临界分差 + 尾块 T=12/268 触发 HCCL 抖动 → 直接掀翻首 token</text>
           </svg>
         </div>
       </div>
