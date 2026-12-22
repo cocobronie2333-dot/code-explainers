@@ -439,8 +439,8 @@
     {
       "slug": "layerwise-offload-pr-priority-guide",
       "category": "code",
-      "title": "Layerwise Offload × APC 冲突：PR 优先级与机制全景",
-      "summary": "评估 #27502、#27632（合并原 #27542+#27554）、#27541、#27553、#27064、#27496 与 #27493 的必要性与务实修复优先级；配交互式场景 PR 选型器、方案 B/A 对比、vLLM Core/Connector/Worker 三层角色图、128 vs 1152 与 64 vs 1152 错位对照、PP 物理复用异构演进，以及 #27064 先取 GVA 后按 Key 加租竞态时序图。",
+      "title": "Layerwise Offload × APC：#27502 修复范围与部署指南",
+      "summary": "按部署场景查看 #27502 如何处理共享缓冲区前缀误命中、PP 空组与跨阶段复用、Mooncake 建键和外部 KV 加载失败重算。对照 v0.34.0 回移范围与 MemCache、MemFabric 跨仓依赖。",
       "tags": [
         "vLLM-Ascend",
         "Layerwise",
@@ -450,12 +450,11 @@
         "PP",
         "Mooncake",
         "MemCache",
-        "PR-27502",
-        "PR-27632"
+        "PR-27502"
       ],
       "updated": "2026-12-22",
       "source_revisions": {
-        "vllm-ascend": "bde002ec9a",
+        "vllm-ascend": "07dfd755cbf158a493d8f16fd423ae9f9dd43e92",
         "vllm": "99330f377dc502ffdfeec5a9912aa884f61cf871"
       }
     }

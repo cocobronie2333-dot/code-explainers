@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-register="instrument">
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Layerwise Offload 与 APC 冲突：PR 必要性评估、修复优先级与技术全景</title>
+<title>Layerwise Offload × APC：#27502 修复范围与部署指南</title>
 <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 <meta charset="utf-8">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -472,8 +472,8 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
   figure[data-view="optb"] .only-opta { display: none; }
   figure[data-view="opta"] .only-bug,
   figure[data-view="opta"] .only-optb { display: none; }
-  figure[data-role="27541"] .only-27542 { display: none; }
-  figure[data-role="27542"] .only-27541 { display: none; }
+  figure[data-role="27541"] .only-keys { display: none; }
+  figure[data-role="keys"] .only-27541 { display: none; }
   figure[data-lease="bug"] .only-lease-fix { display: none; }
   figure[data-lease="fix"] .only-lease-bug { display: none; }
   .two-col {
@@ -633,7 +633,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
     <a href="#sec-priority">务实优先级</a>
     <a href="#sec-core">主干方案对比</a>
     <a href="#sec-roles">三层角色与 Bug</a>
-    <a href="#sec-pp">PP 异构与 #27632</a>
+    <a href="#sec-pp">PP 复用与空组</a>
     <a href="#sec-lease">加租竞态与关联</a>
     <a href="#sec-knowledge">知识点总结</a>
   </div>
@@ -642,59 +642,59 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 <main>
   <header>
     <p class="eyebrow">vLLM-Ascend · Layerwise Offload × KV Pool 修复评审与合入指南</p>
-    <h1>#27502 独立先合，PP 适配已整合为 <span class="num">#27632</span>，#27541 保重算容错</h1>
-    <p class="lead">非 PP 与常规大层数 PP2 下 <b>#27502</b> 可独立先合；<b>#27632</b> 整合原 #27542 与 #27554 补齐 PP 适配；<b>#27541</b> 独立兜住重算崩溃；<b>#27064</b> 随 MemCache / MemFabric 底座 PR 跨仓联调；<b>#27493</b> 关闭留档。</p>
-    <p class="meta">vllm-project/vllm-ascend · 已整合 #27632（原 #27542 + #27554） · 校准时间 2026-12-22</p>
+    <h1><span class="num">#27502</span> 统一修复前缀复用、PP 适配与加载失败重算</h1>
+    <p class="lead">在 main 分支上，<b>#27502</b> 覆盖本地前缀误命中、跨 Stage 显存复用、空缓存组和 Mooncake 建键。它也包含 <b>#27541</b> 的重算保护，无需重复合入。<b>#27064</b> 仍需与 MemCache 和 MemFabric 联调。</p>
+    <p class="meta">vllm-project/vllm-ascend · <a href="https://github.com/cocobronie2333-dot/vllm-ascend/commit/07dfd755cbf158a493d8f16fd423ae9f9dd43e92">#27502 · 07dfd755c</a> · 2026-12-22</p>
   </header>
 
   <section id="sec-verdict">
     <div class="kpis">
       <div class="kpi">
-        <span class="ve-label">主干待合 PR</span>
-        <span class="val"><span data-count="3">3</span><span class="unit">PR</span></span>
-        <svg class="ve-bars" viewBox="0 0 240 80" role="img" aria-label="主修复 #27502、PP 整合 #27632、跳读保护 #27541 共 3 个 PR"><text y="12">核心主干</text><rect class="hot" x="84" y="5" width="33.33" height="14" rx="2"/><text x="125.33" y="12">1 PR</text><text y="40">PP 整合</text><rect class="hot" x="84" y="33" width="33.33" height="14" rx="2"/><text x="125.33" y="40">1 PR</text><text y="68">跳读保护</text><rect x="84" y="61" width="33.33" height="14" rx="2"/><text x="125.33" y="68">1 PR</text></svg>
+        <span class="ve-label">主干整合修复</span>
+        <span class="val"><span data-count="1">1</span><span class="unit">PR</span></span>
+        <svg class="ve-bars" viewBox="0 0 240 52" role="img" aria-label="#27502 覆盖本地前缀、PP 和重算保护"><text y="12">#27502</text><rect class="hot" x="84" y="5" width="125" height="14" rx="2"/><text y="40">本地前缀 · PP · 失败重算</text></svg>
       </div>
       <div class="kpi">
-        <span class="ve-label">方案 B 延迟增幅</span>
+        <span class="ve-label">方案 B 原始测试 · 中位延迟增幅</span>
         <span class="val">&lt;<span data-count="1">1</span><span class="unit">%</span></span>
         <svg class="ve-bars" viewBox="0 0 240 52" role="img" aria-label="128K 90% 命中场景下延迟增幅低于 1%，额外 G2L 搬运最高 2.97%"><text y="12">延迟增幅</text><rect class="hot" x="84" y="5" width="18" height="14" rx="2"/><text x="110" y="12">0.9%</text><text y="40">额外搬运</text><rect x="84" y="33" width="59.4" height="14" rx="2"/><text x="151.4" y="40">2.97%</text></svg>
       </div>
       <div class="kpi">
-        <span class="ve-label">Mooncake PP 命中恢复</span>
+        <span class="ve-label">Mooncake PP · 早期联调</span>
         <span class="val"><span data-count="8">8</span><span class="unit">/8</span></span>
-        <svg class="ve-bars" viewBox="0 0 240 52" role="img" aria-label="修复前 0/8 命中，合入 #27542/#27632 后 8/8 全部命中"><text y="12">修复前</text><rect x="84" y="5" width="0" height="14" rx="2"/><text x="92" y="12">0 /8</text><text y="40">修复后</text><rect class="hot" x="84" y="33" width="100" height="14" rx="2"/><text x="192" y="40">8 /8</text></svg>
+        <svg class="ve-bars" viewBox="0 0 240 52" role="img" aria-label="修复前 0/8 命中，早期建键修复联调后 8/8 全部命中"><text y="12">修复前</text><rect x="84" y="5" width="0" height="14" rx="2"/><text x="92" y="12">0 /8</text><text y="40">修复后</text><rect class="hot" x="84" y="33" width="100" height="14" rx="2"/><text x="192" y="40">8 /8</text></svg>
       </div>
       <div class="kpi">
-        <span class="ve-label">跨仓协同 / 关闭</span>
+        <span class="ve-label">跨仓依赖与社区协作</span>
         <span class="val"><span data-count="2">2</span><span class="unit">项</span></span>
-        <svg class="ve-waffle" viewBox="0 0 170 100" role="img" aria-label="#27064 需跨仓协同，#27493 互斥关闭"><rect x="0" y="0" width="100" height="20" fill="url(#ve-w-on)"/><rect x="0" y="20" width="50" height="10" fill="url(#ve-w-on)"/><rect x="50" y="20" width="50" height="10" fill="url(#ve-w-off)"/><rect x="0" y="30" width="100" height="70" fill="url(#ve-w-off)"/><path class="ann" d="M104 25H114"/><text x="118" y="25">其余为纯 vllm-ascend 闭环</text></svg>
+        <svg class="ve-bars" viewBox="0 0 240 52" role="img" aria-label="跨仓联调和空组去重"><text y="12">#27064</text><text x="84" y="12">跨仓联调</text><text y="40">#27496</text><text x="84" y="40">空组去重</text></svg>
       </div>
     </div>
 
     <div class="verdict-strip" aria-label="核心必要性结论">
       <div class="verdict-cell">
-        <span class="chip risk">P0 · 立即独立合入</span>
-        <h3>#27502 不必等 PP PR</h3>
-        <p>常规大层数模型 + 均匀 PP2 下 PP0 必然触发复用，#27502 可直接合入主干止血；#27553 已合入 v0.34.0。</p>
+        <span class="chip risk">P0 · 主干整合</span>
+        <h3>#27502 覆盖 PP 与非 PP</h3>
+        <p>共享缓冲区时关闭本地前缀查找，保留外部池查询。PP 模式还会汇总各阶段的复用标记，处理空组并统一 Mooncake 建键。</p>
         <span class="pr-ids">#27502（main） · #27553（v0.34.0）</span>
       </div>
       <div class="verdict-cell">
-        <span class="chip warn">P1 · PP 整合 + 跳读容错</span>
-        <h3>两类正交缺陷均值得合入</h3>
-        <p>#27632 合并 #27542（Mooncake+PP+Mamba 零命中）与 #27554（PP 空组与跨 Stage 复用聚合）；#27541 兜住加载失败重算崩溃。</p>
-        <span class="pr-ids">#27632（合并 #27542+#27554） · #27541</span>
+        <span class="chip warn">P1 · 失败路径验证</span>
+        <h3>外部 KV 读失败后可以重算</h3>
+        <p>即使全局开启前缀缓存，Core 仍可能要求单个请求跳过外部读取。Connector 会清除旧计划，避免向未分配的状态页回搬。</p>
+        <span class="pr-ids">#27502 已包含 #27541 的保护</span>
       </div>
       <div class="verdict-cell">
         <span class="chip info">P2 · 跨仓联调 / 社区对齐</span>
         <h3>不阻塞当前纯仓内修复</h3>
-        <p>#27064 需结合 MemCache + MemFabric 底层 PR 一起落地；#27496 与 #27632 空组逻辑存在重叠，按合入先后精简去重。</p>
+        <p>#27064 需结合 MemCache + MemFabric 底层 PR 一起落地；#27496 与 #27502 空组逻辑存在重叠，按合入先后精简去重。</p>
         <span class="pr-ids">#27064（跨仓） · #27496（对齐）</span>
       </div>
       <div class="verdict-cell">
-        <span class="chip ok">关闭留档 · 互斥备选</span>
-        <h3>方案 A 与拆分的旧 PR 可收口</h3>
-        <p>#27493 已被 #27502 替代（延迟劣化 &lt; 1%）；原 #27542 与 #27554 已由整合 PR #27632 取代。</p>
-        <span class="pr-ids">#27493 · 原 #27542 / #27554</span>
+        <span class="chip ok">备选 · 方案 A</span>
+        <h3>两种策略只选一种</h3>
+        <p>#27493 先查池再限制本地命中。#27502 在共享布局下直接跳过本地查询，代价是独立层也要从池中回搬前缀。</p>
+        <span class="pr-ids">#27493 · 方案对照</span>
       </div>
     </div>
 
@@ -730,18 +730,18 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <path class="ve-e" d="M778 164 V234"/>
           <text class="ve-el r" x="786" y="202">G2L 回搬</text>
 
-          <g class="pr-node" data-pr="27632 27554 27496">
+          <g class="pr-node" data-pr="27502" data-feature="pp">
             <rect class="box-warn" x="38" y="66" width="176" height="88" rx="6"/>
             <text class="svg-title" x="126" y="92" text-anchor="middle">PP0..PPn 复用采集</text>
             <text class="svg-sub" x="126" y="114" text-anchor="middle">全局统一配置 · 聚合标记</text>
-            <text class="svg-warn" x="126" y="138" text-anchor="middle">#27632（原 #27554）</text>
+            <text class="svg-warn" x="126" y="138" text-anchor="middle">#27502 · 汇总各阶段</text>
           </g>
 
-          <g class="pr-node" data-pr="27632 27554 27496">
+          <g class="pr-node" data-pr="27502" data-feature="pp">
             <rect class="box-warn" x="38" y="228" width="176" height="96" rx="6"/>
             <text class="svg-title" x="126" y="254" text-anchor="middle">全局 Cache Group</text>
             <text class="svg-sub" x="126" y="276" text-anchor="middle">防空组 StopIteration</text>
-            <text class="svg-warn" x="126" y="298" text-anchor="middle">#27632 + #27496</text>
+            <text class="svg-warn" x="126" y="298" text-anchor="middle">#27502 / #27496</text>
             <text class="svg-mono-dim" x="126" y="316" text-anchor="middle">空组区需对齐去重</text>
           </g>
 
@@ -760,17 +760,17 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <text class="svg-ok" x="537" y="138" text-anchor="middle">保留命中</text>
           </g>
 
-          <g class="pr-node" data-pr="27541">
+          <g class="pr-node" data-pr="27502" data-feature="retrySkip">
             <rect class="box-warn" x="294" y="172" width="308" height="62" rx="6"/>
             <text class="svg-title" x="448" y="196" text-anchor="middle">跳读保护 · skip_reading_external_kv</text>
-            <text class="svg-warn" x="448" y="220" text-anchor="middle">#27541 [P1]：拒读/失败重算时前置返 0</text>
+            <text class="svg-warn" x="448" y="220" text-anchor="middle">#27502 · 重算时清除旧计划并返回 0</text>
           </g>
 
-          <g class="pr-node" data-pr="27632 27542">
+          <g class="pr-node" data-pr="27502" data-feature="mooncakeMamba">
             <rect class="box-warn" x="294" y="254" width="308" height="72" rx="6"/>
             <text class="svg-title" x="448" y="280" text-anchor="middle">Mooncake Mamba 缓存键统一</text>
             <text class="svg-sub" x="448" y="300" text-anchor="middle">读错 64 → 对齐全局解析 1,152</text>
-            <text class="svg-warn" x="448" y="318" text-anchor="middle">#27632（原 #27542）：恢复 0/8 → 8/8</text>
+            <text class="svg-warn" x="448" y="318" text-anchor="middle">#27502 · 联调命中从 0/8 恢复到 8/8</text>
           </g>
 
           <g class="pr-node" data-pr="27064">
@@ -781,38 +781,38 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <text class="svg-sub" x="779" y="156" text-anchor="middle">需配 MemFabric/MC PR</text>
           </g>
 
-          <g class="pr-node" data-pr="27502 27541 27632 27064">
+          <g class="pr-node" data-pr="27502 27553 27064">
             <rect class="box-ok" x="684" y="234" width="190" height="92" rx="6"/>
             <text class="svg-title" x="779" y="264" text-anchor="middle">NPU Worker 执行</text>
             <text class="svg-sub" x="779" y="286" text-anchor="middle">复用显存 + 状态页写入</text>
-            <text class="svg-ok" x="779" y="308" text-anchor="middle">无断层 · 零错页</text>
+            <text class="svg-ok" x="779" y="308" text-anchor="middle">按有效计划回搬</text>
           </g>
         </svg>
       </div>
       <div class="live-output" id="scenario-output">
         <span class="pick-list">推荐 PR 组合：#27502</span>
-        <span class="pick-note">勾选上方部署特征，实时高亮该场景必须合入的 PR 位点与缺口提示。</span>
+        <span class="pick-note">选择部署特征，查看适用的修复和回移缺口。</span>
       </div>
-      <figcaption><span class="fig-n">Fig. 1</span>各 PR 分布在 PP 初始化、EngineCore 调度建键与外部回搬三个正交环节；原 #27542 与 #27554 已整合为 #27632。</figcaption>
+      <figcaption><span class="fig-n">Fig. 1</span>选择场景后，图中高亮对应的初始化、调度和回搬环节。主干只需选择一次 #27502。</figcaption>
     </figure>
   </section>
 
   <section id="sec-priority">
     <div class="sec-head">
       <p class="ve-label caps">Priority</p>
-      <h2>修正后的务实四级排期：#27502 独立先合，#27632 与 #27541 紧随，#27064 跨仓联调</h2>
+      <h2>主干先审 #27502，再核对回移范围与跨仓依赖</h2>
     </div>
-    <p>按真实生产触发频率与依赖边界重排优先级：常规大层数模型 + 均匀 PP2 下 PP0 必然触发复用，因此 <b>#27502 不需要被 PP 适配阻塞</b>；整合后的 <b>#27632</b> 与跳读保护 <b>#27541</b> 作为 P1 并行推进，跨仓依赖的 <b>#27064</b> 归入 P2 联调批次。</p>
+    <p>PP 和加载失败重算已纳入同一个 PR。下面按评审、验证和跨仓协作列出工作顺序。</p>
 
     <div class="priority-rail">
       <div class="tier-row">
         <div class="tier-tag">
-          <span class="chip risk">P0 · 立即先合</span>
+          <span class="chip risk">P0 · 主干评审</span>
           <span class="tier-code">#27502</span>
         </div>
         <div class="tier-body">
-          <h3>主干根因止血（独立合入，不等待 PP 适配）</h3>
-          <p>单行关闭 Layerwise Offload 下本地 APC 查询，已完成 GLM-5.3 / Qwen3.8 双后端精度与 128K 90% 命中性能压测（延迟增幅 &lt; 1%，额外 G2L 搬运 1.43%–2.97%）。常规大层数均匀 PP2 与非 PP 场景下立即可生效。</p>
+          <h3>共享缓冲区只复用外部池可恢复的前缀</h3>
+          <p>#27502 保留哈希计算和外部查询，按实际池命中确定重算起点。在早期 GLM-5.3 单请求测试中，128K 输入、90% 命中时，配对延迟中位增幅低于 1%，G2L 搬运量增加 1.43%–2.97%。这些数据仅覆盖原始 APC 策略。</p>
           <div class="tier-meta">
             <span>目标分支：main</span>
             <span>回移现状：#27553 已合入 releases/v0.34.0（待补全量 NPU 回归）</span>
@@ -822,16 +822,15 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 
       <div class="tier-row">
         <div class="tier-tag">
-          <span class="chip warn">P1 · 紧随并行</span>
-          <span class="tier-code">#27632</span>
-          <span class="tier-code">#27541</span>
+          <span class="chip warn">P1 · 回归验证</span>
+          <span class="tier-code">#27502</span>
         </div>
         <div class="tier-body">
-          <h3>PP 适配整合 PR（原 #27542 + #27554）与重算跳读容错</h3>
-          <p><b>#27632</b> 将 Mooncake + PP + Mamba 实机复现的 0/8 缓存键失配（原 #27542）与 PP 跨 Stage 复用汇总/空组防崩（原 #27554）整合为一并提交，基于最新 main 无冲突、ruff 与 CPU 测全过（若 #27496 先合入则精简空组重叠块）。<b>#27541</b> 独立保住“外部 KV 加载失败回退重算”与“单请求禁用前缀复用”路径，单测 2,206 passed。</p>
+          <h3>验证 PP 布局、Mooncake 建键和重算保护</h3>
+          <p>覆盖首个阶段不复用而后续阶段复用、某阶段没有本地状态层、调度器与 Worker 初始块大小不同三种情况。再验证请求限制前缀复用或外部加载失败时，旧计划已清除且不会再次查池。</p>
           <div class="tier-meta">
             <span>目标分支：main（若 v0.34.0 支持 PP/Mooncake 或需重算容错则评估回移）</span>
-            <span>注：#27632 取代原 #27542 与 #27554</span>
+            <span>#27541 的保护已包含在 #27502，无需重复合入。</span>
           </div>
         </div>
       </div>
@@ -844,7 +843,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
         </div>
         <div class="tier-body">
           <h3>MemCache / MemFabric 跨仓联调 + 社区 PP 分片对齐</h3>
-          <p><b>#27064</b> 对应“先查 GVA、后按 Key 加租”引发的淘汰重建过期 GVA 问题，需结合 MemCache 与 MemFabric 底座已提 PR 一起实现并配套 SDK 版本，不阻塞纯 vllm-ascend 仓内合入。<b>#27496</b> 由社区开发者提交，与 #27632 空组处理有重叠，合入前协调去重。</p>
+          <p><b>#27064</b> 对应“先查 GVA、后按 Key 加租”引发的淘汰重建过期 GVA 问题，需结合 MemCache 与 MemFabric 底座已提 PR 一起实现并配套 SDK 版本，不阻塞纯 vllm-ascend 仓内合入。<b>#27496</b> 由社区开发者提交，与 #27502 空组处理有重叠，合入前协调去重。</p>
           <div class="tier-meta">
             <span>依赖：#27064 强依赖 MemCache + MemFabric 侧 PR 落地</span>
           </div>
@@ -853,15 +852,15 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 
       <div class="tier-row">
         <div class="tier-tag">
-          <span class="chip ok">已合 / 关闭</span>
+          <span class="chip ok">回移与备选</span>
           <span class="tier-code">#27553</span>
           <span class="tier-code">#27493</span>
         </div>
         <div class="tier-body">
-          <h3>#27553 补全量 NPU 验证，#27493 与旧拆分 PR 收口关闭</h3>
-          <p>#27553 已合入 releases/v0.34.0（仅含 pool_scheduler.py 单点修复），需补全量 NPU 实机验证并明示未含 PP / 跳读 / Mooncake 键修复；#27493（方案 A）与 #27502 互斥建议关闭留档；原 #27542 与 #27554 可关闭并指向整合 PR #27632。</p>
+          <h3>区分发布分支的覆盖范围与备选实现</h3>
+          <p>#27553 已合入 releases/v0.34.0，仅回移了本地查找修复。若部署依赖 PP 或失败重算保护，需要评估 #27502 新增的改动。</p>
           <div class="tier-meta">
-            <span>建议关闭：#27493（备选归档）、#27542 &amp; #27554（已合并至 #27632）</span>
+            <span>#27493 采用另一种本地命中策略，不与方案 B 叠加。</span>
           </div>
         </div>
       </div>
@@ -886,31 +885,23 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <td>方案 B 回移<br><small>releases/v0.34.0</small></td>
             <td><span class="chip ok">已合并</span></td>
             <td>基础止血（非 PP）</td>
-            <td>补全量 NPU 回归；评估是否回移 #27632 / #27541</td>
+            <td>评估回移 PP、Mooncake 建键和重算保护，并补充 NPU 回归</td>
           </tr>
           <tr>
             <td><span class="chip risk">P0</span></td>
             <td><a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27502">#27502</a></td>
             <td>方案 B（主推）<br><small>main</small></td>
             <td><span class="chip warn">Open</span></td>
-            <td>必合，可独立先合</td>
-            <td>已完成多模型精度与 128K 压测，直接合入</td>
+            <td>主干整合修复</td>
+            <td>核对 PP、失败重算和外部命中，与 #27496 对齐空组处理</td>
           </tr>
           <tr>
-            <td><span class="chip warn">P1</span></td>
-            <td><a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27632">#27632</a></td>
-            <td>PP 整合 PR<br><small>合并 #27542+#27554 · main</small></td>
-            <td><span class="chip warn">Open</span></td>
-            <td>开 PP 必合（含 Mooncake 键 + 空组）</td>
-            <td>本地 lint 与 CPU 测全过；跑 CI 全量单测；与 #27496 对齐空组</td>
-          </tr>
-          <tr>
-            <td><span class="chip warn">P1</span></td>
+            <td><span class="chip warn">已移植</span></td>
             <td><a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27541">#27541</a></td>
             <td>跳读保护<br><small>main</small></td>
             <td><span class="chip warn">Open</span></td>
-            <td>必合（保失败重算容错）</td>
-            <td>与 #27502 独立；单测 2,206 passed，并行合入</td>
+            <td>重算保护的独立来源</td>
+            <td>#27502 已包含此改动，无需重复合入</td>
           </tr>
           <tr>
             <td><span class="chip info">P2</span></td>
@@ -926,23 +917,15 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <td>PP 分片归属<br><small>main（社区）</small></td>
             <td><span class="chip warn">Open</span></td>
             <td>协同去重</td>
-            <td>与 #27632 空组逻辑重叠，按合入顺序精简</td>
+            <td>与 #27502 空组逻辑重叠，按合入顺序精简</td>
           </tr>
           <tr>
-            <td><span class="chip">建议关闭</span></td>
+            <td><span class="chip">备选</span></td>
             <td><a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27493">#27493</a></td>
             <td>方案 A（备选）<br><small>main</small></td>
             <td><span class="chip warn">Open</span></td>
-            <td>与 #27502 互斥，关闭留档</td>
+            <td>与 #27502 的本地命中策略互斥</td>
             <td>24/24 已验证，仅保留作设计参考</td>
-          </tr>
-          <tr>
-            <td><span class="chip">已被整合</span></td>
-            <td><a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27542">#27542</a> / <a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27554">#27554</a></td>
-            <td>原独立 PP PR<br><small>已合入 #27632</small></td>
-            <td><span class="chip warn">待关闭</span></td>
-            <td>已由 #27632 取代</td>
-            <td>确认 #27632 无误后关闭并指向 #27632</td>
           </tr>
         </tbody>
       </table>
@@ -952,7 +935,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
   <section id="sec-core">
     <div class="sec-head">
       <p class="ve-label caps">Core Fix</p>
-      <h2>#27502 为何胜过 #27493：单行消除 128 vs 1,152 合法粒度差引发的断层</h2>
+      <h2>两种前缀策略如何处理 128 与 1,152 的粒度差</h2>
     </div>
     <p>原始故障（Qwen4 C8）的根因是<strong>合法的 9 倍粒度差</strong>：本地 HBM APC 按 <code>hash_block_size = 128</code> 半块命中到 14,848 tokens，而外部 Pool 跨请求只按 <code>block_size = 1,152</code> 整块存取停在 13,824 tokens，中间 1,024 tokens 既未回搬也未重算，导致第 11 页 Recurrent State 未分配并崩溃。</p>
 
@@ -1010,7 +993,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <text class="svg-ok" x="380" y="227" text-anchor="middle">全部从外部池连续回搬 13,824（含少量独立层 G2L）</text>
             <text class="svg-accent" x="750" y="227" text-anchor="middle">连续重算</text>
 
-            <text class="svg-ok" x="80" y="274">效果：零断层 · 仅改 1 处 · 延迟增幅 &lt; 1% · 额外 G2L 搬运 1.43%–2.97%</text>
+            <text class="svg-ok" x="80" y="274">原始 APC 测试 · 中位延迟增幅 &lt; 1% · 额外 G2L 搬运 1.43%–2.97%</text>
           </g>
 
           <g class="only-opta">
@@ -1037,7 +1020,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
     <div class="two-col">
       <div class="info-panel">
         <span class="chip ok">主推 · #27502 核心补丁</span>
-        <h3>单行切口，覆盖 MemCache 与 Mooncake 双后端</h3>
+        <h3>本地查找策略适用于 MemCache 和 Mooncake</h3>
         <p>GLM-5.3（0 / 16,384）与 Qwen3.8-Flash-Next（0 / 16,128）双后端均完全转由外部池命中；GLM-5.3 A5 原始精度问题修复后 8/8 请求全部正确输出。</p>
         <pre class="ve-code">if self.layerwise_offload:
     kv_cache_manager.prefix_cache_lookup_enabled = (
@@ -1056,17 +1039,17 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
   <section id="sec-roles">
     <div class="sec-head">
       <p class="ve-label caps">Roles &amp; Mismatches</p>
-      <h2>拆清三层角色与两类数字错位：为什么 #27541 和 #27542 各自脱节</h2>
+      <h2>同进程的重算决策与跨进程的缓存键一致性</h2>
     </div>
-    <p>把 EngineCore 进程里的 <b>① vLLM Core（主调度器）</b>、<b>② Connector Scheduler 插件</b> 与 NPU 进程里的 <b>③ Connector Worker</b> 分开看，就能立刻明白：<b>#27541</b> 是 ① 与 ② 在同进程内没同步拒读标志（与 #27502 无关，也不止关 prefix cache 才触发，线上加载失败重试就会触发）；<b>#27542（现属 #27632）</b> 是 ② 与 ③ 跨进程拼 Key 时一个读成原始 <code>64</code>、一个读对全局 <code>1,152</code>。</p>
+    <p>① Core 与 ② Connector Scheduler 在同一进程。Core 标记跳过外部读取时，插件也必须放弃回搬。② 与 ③ Worker 分处不同进程，双方需要用相同的全局 Mamba 块大小构造 Mooncake 键。#27502 同时处理这两条路径。</p>
 
     <figure id="fig-roles" data-role="27541">
       <div class="toggle-bar" role="group" aria-label="切换三层角色脱节视图">
-        <button type="button" data-role-target="27541" aria-pressed="true">#27541 跳读脱节（① ↔ ② 同进程）</button>
-        <button type="button" data-role-target="27542" aria-pressed="false">#27542 / #27632 建键脱节（② ↔ ③ 跨进程）</button>
+        <button type="button" data-role-target="27541" aria-pressed="true">失败重算（① ↔ ② 同进程）</button>
+        <button type="button" data-role-target="keys" aria-pressed="false">Mooncake 建键（② ↔ ③ 跨进程）</button>
       </div>
       <div class="frame">
-        <svg class="ve-svg" viewBox="0 0 880 310" aria-label="vLLM Core、Connector Scheduler 与 Connector Worker 三层职责及 #27541、#27542 脱节位点" role="img" style="--ve-min: 755px">
+        <svg class="ve-svg" viewBox="0 0 880 310" aria-label="vLLM Core、Connector Scheduler 与 Connector Worker 三层职责及 重算决策与跨进程建键" role="img" style="--ve-min: 755px">
           <rect class="ve-bnd" x="18" y="16" width="546" height="214" rx="6"/>
           <text class="ve-bnd-t" x="30" y="38">EngineCore 进程（控制面 · CPU）</text>
 
@@ -1101,20 +1084,20 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <path class="ve-e is-hot" d="M276 134 H308"/>
             <path class="ve-e is-hot" d="M548 168 H604"/>
             <rect class="box-risk" x="18" y="242" width="844" height="54" rx="6"/>
-            <text class="svg-risk" x="34" y="266">#27541（① ↔ ②）：① 置位 skip_reading=True 并按 0 分页；② 未前置拦截，仍建 13,824 计划发给 ③ 致崩溃</text>
+            <text class="svg-risk" x="34" y="266">重算路径（① ↔ ②）· 修复前 Core 按 0 命中分配，插件仍向 Worker 下发 13,824 个 token 的回搬计划</text>
             <text class="svg-sub" x="34" y="286">修法：② 在查 GVA / Key 前短路返 0（2,206 passed）· 开着 prefix cache 时失败重算也会触发</text>
           </g>
 
-          <g class="only-27542">
+          <g class="only-keys">
             <path class="ve-e" d="M276 134 H308"/>
             <path class="ve-e is-hot" d="M548 134 H604"/>
             <rect class="box-warn" x="18" y="242" width="844" height="54" rx="6"/>
-            <text class="svg-warn" x="34" y="266">#27542 / #27632（② ↔ ③）：②（查）与 ③（写）跨进程建键，② 读成 64、③ 读对 1,152 → 0/8 命中</text>
+            <text class="svg-warn" x="34" y="266">建键路径（② ↔ ③）· 调度器查键使用 64，Worker 写键使用 1,152，导致 0/8 命中</text>
             <text class="svg-sub" x="34" y="286">修法：从全局 KV Cache Group 取唯一解析值 1,152（实机 0/8 → 8/8，单次命中 13,824 tokens）</text>
           </g>
         </svg>
       </div>
-      <figcaption><span class="fig-n">Fig. 3</span>#27541 发生在 EngineCore 同进程内的主调度器与 Connector 插件之间；#27542（#27632）发生在 Scheduler 与 Worker 跨进程建键之间。</figcaption>
+      <figcaption><span class="fig-n">Fig. 3</span>前者要求调度器尊重 Core 的跳读标志，后者要求调度器与 Worker 使用同一份全局规格。</figcaption>
     </figure>
 
     <figure id="fig-granularity">
@@ -1139,7 +1122,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <text class="svg-sub" x="683" y="120" text-anchor="middle">仅因本地多命中半块造成真空断层</text>
 
           <rect class="ve-bnd" x="18" y="160" width="844" height="134" rx="6"/>
-          <text class="ve-bnd-t" x="32" y="182">问题 B（#27542 → #27632）：64 vs 1,152 —— 建键参数读错导致静默零命中</text>
+          <text class="ve-bnd-t" x="32" y="182">问题 B（Mooncake）· 64 vs 1,152，读写使用不同的建键参数导致零命中</text>
 
           <rect class="box-warn" x="32" y="196" width="210" height="36" rx="5"/>
           <text class="svg-lbl" x="137" y="219" text-anchor="middle">Scheduler 查键：读成 64</text>
@@ -1169,14 +1152,14 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 
   <section id="sec-pp">
     <div class="sec-head">
-      <p class="ve-label caps">PP Adaptation · #27632</p>
+      <p class="ve-label caps">PP Adaptation · #27502</p>
       <h2>Offload 对 PP 是全局统一配置，为何物理规划仍可能出现跨 Stage 复用差异</h2>
     </div>
-    <p><code>kv_connector_extra_config</code> <strong>不支持</strong>按 PP Stage 手动分别开关 offload。跨 PP 的复用差异来自<strong>统一配置落到各 Stage 后的物理规划结果</strong>：当某 Stage 承担的层数扣除 <code>layerwise_independent_layers</code> 后 ≤ <code>layerwise_num_shared_buffers</code> 时，该 Stage 物理上不复用；层数更多的后续 Stage 才会触发循环复用。原 #27554 与 #27542 现已整合提交为 <a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27632">#27632</a>。</p>
+    <p><code>kv_connector_extra_config</code> <strong>不支持</strong>按 PP Stage 手动分别开关 offload。跨 PP 的复用差异来自<strong>统一配置落到各 Stage 后的物理规划结果</strong>：当某 Stage 承担的层数扣除 <code>layerwise_independent_layers</code> 后 ≤ <code>layerwise_num_shared_buffers</code> 时，该 Stage 物理上不复用；层数更多的后续 Stage 才会触发循环复用。<a class="pr-link" href="https://github.com/vllm-project/vllm-ascend/pull/27502">#27502</a> 在初始化时检查所有阶段。</p>
 
     <figure id="fig-pp" class="ve-steps">
       <div class="frame">
-        <svg class="ve-svg" viewBox="0 0 880 300" aria-label="#27632 中 PP 跨 Stage 显存复用误判与空 Cache Group 崩溃的四步机制" role="img" style="--ve-min: 755px">
+        <svg class="ve-svg" viewBox="0 0 880 300" aria-label="#27502 中 PP 跨 Stage 显存复用误判与空 Cache Group 崩溃的四步机制" role="img" style="--ve-min: 755px">
           <rect class="ve-bnd" x="24" y="24" width="236" height="252" rx="6" data-s="0"/>
           <text class="ve-bnd-t" x="36" y="46" data-s="0">统一配置下的 PP 物理落位</text>
 
@@ -1184,7 +1167,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <text class="ve-bnd-t" x="328" y="46" data-s="0">Scheduler / Worker 初始化</text>
 
           <rect class="ve-bnd" x="626" y="24" width="230" height="252" rx="6" data-s="0"/>
-          <text class="ve-bnd-t" x="638" y="46" data-s="0">运行时后果 / #27632 修复</text>
+          <text class="ve-bnd-t" x="638" y="46" data-s="0">运行时后果 / #27502 修复</text>
 
           <g data-s="1">
             <rect class="box-base" x="42" y="68" width="200" height="82" rx="6"/>
@@ -1208,7 +1191,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 
             <path class="ve-e is-hot" d="M548 108 H646"/>
             <rect class="box-risk-dash" x="646" y="68" width="192" height="82" rx="6"/>
-            <text class="svg-risk" x="742" y="98" text-anchor="middle">#27502 静默失效</text>
+            <text class="svg-risk" x="742" y="98" text-anchor="middle">复用标记未传递</text>
             <text class="svg-sub" x="742" y="122" text-anchor="middle">本地 APC 未关闭</text>
             <text class="svg-sub" x="742" y="140" text-anchor="middle">复现断层崩溃</text>
           </g>
@@ -1247,9 +1230,9 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <path class="ve-e" d="M548 202 H646"/>
 
             <rect class="box-accent" x="646" y="96" width="192" height="128" rx="6"/>
-            <text class="svg-accent" x="742" y="134" text-anchor="middle">#27632 整合闭环</text>
-            <text class="svg-lbl" x="742" y="164" text-anchor="middle">PP 适配一揽子解决</text>
-            <text class="svg-sub" x="742" y="194" text-anchor="middle">合并原 #27542 + #27554</text>
+            <text class="svg-accent" x="742" y="134" text-anchor="middle">#27502 · PP 修复</text>
+            <text class="svg-lbl" x="742" y="164" text-anchor="middle">汇总复用标记，补齐空组规格</text>
+            <text class="svg-sub" x="742" y="194" text-anchor="middle">统一 Mooncake 缓存键</text>
           </g>
         </svg>
       </div>
@@ -1258,16 +1241,16 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <li data-n="1/4">统一配置落到各 PP Stage 后，稀疏混合模型 / 大 PP / 非均匀切分或前 N 层独立配置可能令 PP0 不复用而 PP1 复用。</li>
           <li data-n="2/4">缺陷一：plan_kv_cache 只取 workers[0] 的 transfer config，导致后续 Stage 复用时 Scheduler 漏判 offload。</li>
           <li data-n="3/4">缺陷二：部分 Stage 不含某类混合 Cache Group，构建 AscendStoreCoordinator 时触发 StopIteration。</li>
-          <li data-n="4/4">#27632（合并 #27554 + #27542）遍历全 Stage 传递复用标记、空组回退全局规格，并统一 Mooncake Mamba 键。</li>
+          <li data-n="4/4">#27502 从各阶段查找复用标记，为协调器的空组提供全局规格，并用解析后的全局 Mamba 块大小建键。</li>
         </ol>
         <div class="ve-ctrl">
           <button type="button" data-go="-1" aria-label="上一步">上一步</button>
           <button type="button" data-play aria-label="播放演进">播放</button>
-          <input type="range" min="1" max="4" value="4" aria-label="步骤进度">
+          <input type="range" min="0" max="3" value="3" aria-label="步骤进度">
           <button type="button" data-go="1" aria-label="下一步">下一步</button>
         </div>
       </div>
-      <figcaption><span class="fig-n">Fig. 5</span>#27632 一次性消除 PP 下的 rank0 单点假设、空组启动崩溃与 Mooncake 键值分裂；若纯大层数均匀 PP2 则不必阻塞 #27502 先合。</figcaption>
+      <figcaption><span class="fig-n">Fig. 5</span>空组回退只用于协调器推导前缀掩码。实际注册和传输仍使用该阶段的本地层。</figcaption>
     </figure>
 
     <div class="ve-table">
@@ -1285,7 +1268,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <td>纯 Attention 大层数 + 均匀 PP2</td>
             <td>DeepSeek（61 层）、GLM（80+ 层），默认 <code>independent=[0]</code>、<code>shared=2–3</code></td>
             <td><span class="chip ok">几乎不会</span></td>
-            <td>PP0 有 30–40 层必然复用，#27502 可独立先合</td>
+            <td>该示例中 PP0 已出现复用，汇总后结果不变</td>
           </tr>
           <tr>
             <td>稀疏 Full Attn 混合模型 + 大 PP / 非均匀切分</td>
@@ -1380,11 +1363,11 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
         <h3>#27553 · v0.34.0 能力边界</h3>
         <svg class="ve-mini" viewBox="0 0 240 128" aria-label="#27553 仅含方案 B，不含 PP、跳读与 Mooncake 缓存键修复" role="img">
           <rect x="12" y="14" width="216" height="32" rx="4" fill="color-mix(in srgb, var(--ok) 15%, var(--surface))" stroke="var(--ok)" stroke-width="1.5"/>
-          <text x="120" y="35" text-anchor="middle" fill="var(--ok)" font-size="14" font-weight="700">✓ pool_scheduler (#27502)</text>
+          <text x="120" y="35" text-anchor="middle" fill="var(--ok)" font-size="14" font-weight="700">✓ 本地前缀查找修复</text>
           <rect x="12" y="54" width="104" height="28" rx="4" fill="var(--surface)" stroke="var(--st)" stroke-width="1.5" stroke-dasharray="4 3"/>
-          <text x="64" y="73" text-anchor="middle" fill="var(--st)" font-size="14">缺 #27632 PP</text>
+          <text x="64" y="73" text-anchor="middle" fill="var(--st)" font-size="14">缺 PP 适配</text>
           <rect x="124" y="54" width="104" height="28" rx="4" fill="var(--surface)" stroke="var(--st)" stroke-width="1.5" stroke-dasharray="4 3"/>
-          <text x="176" y="73" text-anchor="middle" fill="var(--st)" font-size="14">缺 #27541</text>
+          <text x="176" y="73" text-anchor="middle" fill="var(--st)" font-size="14">缺重算保护</text>
           <rect x="12" y="90" width="216" height="28" rx="4" fill="var(--surface)" stroke="var(--st)" stroke-width="1.5" stroke-dasharray="4 3"/>
           <text x="120" y="109" text-anchor="middle" fill="var(--st)" font-size="14">待补独立全量 NPU 回归</text>
         </svg>
@@ -1407,10 +1390,10 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 
       <div class="case" data-st="info">
         <span class="chip info">关联 · 空组去重</span>
-        <h3>#27496 · 与 #27632 重叠区</h3>
-        <svg class="ve-mini" viewBox="0 0 240 128" aria-label="#27496 与 #27632 在 PP 空 Cache Group 处理上存在重叠" role="img">
+        <h3>#27496 · 与 #27502 重叠区</h3>
+        <svg class="ve-mini" viewBox="0 0 240 128" aria-label="#27496 与 #27502 在 PP 空 Cache Group 处理上存在重叠" role="img">
           <rect x="14" y="18" width="122" height="58" rx="6" fill="color-mix(in srgb, var(--accent) 12%, var(--surface))" stroke="var(--accent)" stroke-width="1.5"/>
-          <text x="58" y="43" text-anchor="middle" fill="var(--accent)" font-size="14" font-weight="700">#27632</text>
+          <text x="58" y="43" text-anchor="middle" fill="var(--accent)" font-size="14" font-weight="700">#27502</text>
           <text x="58" y="63" text-anchor="middle" fill="var(--text-dim)" font-size="14">PP 整合</text>
           <rect x="104" y="18" width="122" height="58" rx="6" fill="color-mix(in srgb, var(--warn) 14%, var(--surface))" stroke="var(--warn)" stroke-width="1.5"/>
           <text x="182" y="43" text-anchor="middle" fill="var(--warn)" font-size="14" font-weight="700">#27496</text>
@@ -1446,8 +1429,8 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 
       <div class="kb-card">
         <span class="chip warn">知识点 3 · 建键参数一致（64 vs 1,152）</span>
-        <h3>与 128/1,152 不同，#27542 是纯参数读错 Bug</h3>
-        <p>Mamba 层经全局 KV Cache Group 解析后的有效 Block Size 为 1,152（Worker 读对），但 Mooncake Scheduler 侧读成未解析原始值 64，导致读写拼出不同 Key、静默 0/8 命中。#27632 统一从全局组提取唯一解析值。</p>
+        <h3>为何 Mooncake 读写双方必须使用同一块大小</h3>
+        <p>Mamba 层经全局 KV Cache Group 解析后的有效 Block Size 为 1,152（Worker 读对），但 Mooncake Scheduler 侧读成未解析原始值 64，导致读写拼出不同 Key、静默 0/8 命中。#27502 统一从全局组提取唯一解析值。</p>
         <div class="kb-rule">不变量：读写两端建键必须消费同一份 Global Group 规格</div>
       </div>
 
@@ -1461,7 +1444,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <div class="kb-card">
         <span class="chip info">知识点 5 · 三层角色边界与跳读保护</span>
         <h3>区分 vLLM Core、Connector Scheduler 与 Connector Worker</h3>
-        <p>#27541 发生在 EngineCore 同进程内的 Core 与 Connector 插件之间：即便全局开着 prefix cache，只要触发单请求禁复用或外部 KV 加载失败重算，Core 置位 skip_reading_external_kv=True，Connector 必须前置短路返 0，与 #27502 完全独立。</p>
+        <p>#27502 关闭共享布局的本地 HBM 查找，不会设置 <code>skip_reading_external_kv</code>。即使全局开启前缀缓存，外部加载失败后重试或请求限制前缀复用时，Core 也会设置此标志。移植自 #27541 的逻辑会先清除旧计划，再跳过 GVA 和块键查询，让 Core 重算。</p>
         <div class="kb-rule">不变量：Core 拒读即零副作用短路，控制面与数据面严格对齐</div>
       </div>
 
@@ -1478,13 +1461,11 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
     <p class="ve-label caps">Sources · GitHub Pull Requests</p>
     <ul>
       <li><code>#27502</code>（P0 · 方案 B 主推 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27502">https://github.com/vllm-project/vllm-ascend/pull/27502</a></li>
-      <li><code>#27632</code>（P1 · PP 适配整合 PR，合并原 #27542 + #27554 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27632">https://github.com/vllm-project/vllm-ascend/pull/27632</a></li>
-      <li><code>#27541</code>（P1 · 跳读保护与失败重算容错 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27541">https://github.com/vllm-project/vllm-ascend/pull/27541</a></li>
+      <li><code>#27541</code>（独立来源，保护逻辑已纳入 #27502）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27541">查看重算保护测试</a></li>
       <li><code>#27553</code>（已合并 · 方案 B 回移 v0.34.0 · Merged）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27553">https://github.com/vllm-project/vllm-ascend/pull/27553</a></li>
       <li><code>#27064</code>（P2 跨仓 · MemCache 过期 GVA，需配 MemCache/MemFabric PR · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27064">https://github.com/vllm-project/vllm-ascend/pull/27064</a></li>
-      <li><code>#27496</code>（P2 社区 · PP Cache Group 归属分片，与 #27632 空组重叠 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27496">https://github.com/vllm-project/vllm-ascend/pull/27496</a></li>
-      <li><code>#27493</code>（备选归档 · 方案 A，建议 Close）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27493">https://github.com/vllm-project/vllm-ascend/pull/27493</a></li>
-      <li><code>#27542</code> / <code>#27554</code>（已被 #27632 取代的原独立 PR）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27542">#27542</a> · <a href="https://github.com/vllm-project/vllm-ascend/pull/27554">#27554</a></li>
+      <li><code>#27496</code>（P2 社区 · PP Cache Group 归属分片，与 #27502 空组重叠 · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27496">https://github.com/vllm-project/vllm-ascend/pull/27496</a></li>
+      <li><code>#27493</code>（备选 · 方案 A · Open）· <a href="https://github.com/vllm-project/vllm-ascend/pull/27493">https://github.com/vllm-project/vllm-ascend/pull/27493</a></li>
     </ul>
   </section>
 </main>
@@ -1516,7 +1497,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
     var state = { pp: true, mooncakeMamba: true, retrySkip: true, evictRace: false, v034: false };
     var defs = [
       { key: 'pp', label: '开启 PP 并行（含空组/非对称复用）' },
-      { key: 'mooncakeMamba', label: 'Mooncake + Mamba 混合模型' },
+      { key: 'mooncakeMamba', label: 'Mooncake + PP + Mamba 混合模型' },
       { key: 'retrySkip', label: '保外部加载失败重算 / 禁前缀复用' },
       { key: 'evictRace', label: '跨仓联调 MemCache/MemFabric 防过期 GVA' },
       { key: 'v034', label: '目标分支 v0.34.0' }
@@ -1527,28 +1508,19 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       var notes = [];
       if (state.v034) {
         picks.push('27553');
-        notes.push('v0.34.0 已合入 #27553（仅含单机非 PP 补丁）');
+        notes.push('v0.34.0 已合入 #27553，仅覆盖本地前缀查找');
       } else {
         picks.push('27502');
       }
-      if (state.pp || state.mooncakeMamba) {
-        picks.push('27632');
-        if (state.mooncakeMamba) {
-          notes.push('#27632（合并 #27542+#27554）解决 Mooncake+PP+Mamba 0 命中与 PP 空组/复用聚合');
-        } else {
-          notes.push('开 PP 建议配套 #27632（常规大层数均匀 PP2 不阻塞 #27502 先合，且需与 #27496 对齐空组）');
-        }
-      }
-      if (state.retrySkip) {
-        picks.push('27541');
-        notes.push('#27541 独立兜住加载失败重算与禁前缀复用时的空页崩溃');
-      }
+      if (!state.v034 && (state.pp || state.mooncakeMamba)) notes.push('#27502 已处理跨阶段复用和空组，空组逻辑需与 #27496 去重');
+      if (!state.v034 && state.mooncakeMamba) notes.push('Mooncake 采用全局 Mamba 规格建键');
+      if (!state.v034 && state.retrySkip) notes.push('重算保护已包含在 #27502，跳读时清除旧回搬计划');
       if (state.evictRace) {
         picks.push('27064');
         notes.push('#27064 需配合 MemCache + MemFabric 底座 PR 一起落地');
       }
       if (state.v034 && (state.pp || state.mooncakeMamba || state.retrySkip)) {
-        notes.push('注意：v0.34.0 当前缺少勾选的额外修复，需评估回移');
+        notes.push('需评估从 #27502 回移所选的 PP 或重算保护改动');
       }
 
       var uniq = [];
@@ -1559,7 +1531,9 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       var nodes = archSvg.querySelectorAll('.pr-node');
       nodes.forEach(function (node) {
         var ids = (node.getAttribute('data-pr') || '').split(/\s+/);
-        var hit = ids.some(function (id) { return uniq.indexOf(id) !== -1; });
+        var feature = node.getAttribute('data-feature');
+        var active = !feature || state[feature] || (feature === 'pp' && state.mooncakeMamba);
+        var hit = active && ids.some(function (id) { return uniq.indexOf(id) !== -1; });
         node.classList.toggle('is-picked', hit);
         node.classList.toggle('is-muted', !hit);
       });
@@ -1567,7 +1541,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       var listEl = outWrap.querySelector('.pick-list');
       var noteEl = outWrap.querySelector('.pick-note');
       listEl.textContent = '推荐 PR 组合：' + uniq.map(function (id) { return '#' + id; }).join(' + ');
-      noteEl.textContent = notes.length ? notes.join('；') + '。' : '仅非 PP 基础场景，单合 #27502 即可闭环。';
+      noteEl.textContent = notes.length ? notes.join('。') + '。' : '#27502 在共享缓冲区时跳过本地前缀查找，保留外部池命中。';
     }
 
     defs.forEach(function (d) {
@@ -1854,13 +1828,13 @@ for (const root of document.querySelectorAll('.ve-steps')) {
     root.dispatchEvent(new Event('ve:step'));
     if (range) range.value = i;
   };
-  const stop = () => { clearInterval(timer); timer = null; if (play) play.textContent = 'Play'; };
+  const stop = () => { clearInterval(timer); timer = null; if (play) play.textContent = '播放'; };
   root.addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) { stop(); show(i + +b.dataset.go); } });
   range?.addEventListener('input', () => { stop(); show(+range.value); });
   play?.addEventListener('click', () => {
     if (timer) return stop();
     if (i === n - 1) show(0);
-    play.textContent = 'Pause';
+    play.textContent = '暂停';
     timer = setInterval(() => (i < n - 1 ? show(i + 1) : stop()), 3500);
   });
   show(n - 1); // open on the full picture; Play replays from step 1
