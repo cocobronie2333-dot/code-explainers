@@ -411,6 +411,29 @@
         "vllm-ascend": "b917fb47ae6b7582ef557d737cece66f65f4ebb6",
         "vllm": "65ada0c40e18d1100deee9c3deb351326a309e82"
       }
+    },
+    {
+      "slug": "qwen4exp-chunked-prefill-precision",
+      "category": "code",
+      "title": "Qwen4Exp 分块 Prefill 精度异常：场景、排查、结论与核心知识图鉴",
+      "summary": "按发现场景、四阶段实验排查、最终结论与核心知识点顺序，图文拆解 Qwen4Exp 分块 Prefill 首 token 在 7 与 EOS 间翻转的两类独立根因：短张量 BF16 HCCL AllReduce（out_proj 与 MoE 共享专家绕过路径）非确定性波动，以及前缀行数改变触发 shared_expert_gate 与 GDN in_proj_ba 的 BF16 临界舍入差异。",
+      "tags": [
+        "Qwen4Exp",
+        "vLLM-Ascend",
+        "Chunked-Prefill",
+        "精度定位",
+        "HCCL",
+        "AllReduce",
+        "BF16",
+        "GDN",
+        "MoE",
+        "PR-27502"
+      ],
+      "updated": "2026-12-22",
+      "source_revisions": {
+        "vllm": "82a2e12f8",
+        "vllm-ascend": "b8b08b0d2"
+      }
     }
   ],
   "references": [

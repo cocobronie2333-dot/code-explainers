@@ -1,0 +1,1392 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Qwen4Exp 分块 Prefill 精度异常：场景、排查、结论与核心知识图鉴</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --content: #f0f4f8;
+      --border: #d8e1eb;
+      --border-soft: #e5ecf3;
+      --fg: #141c24;
+      --muted: #526274;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --primary-soft: rgba(37, 99, 235, 0.12);
+      --success: #15803d;
+      --success-soft: rgba(21, 128, 61, 0.12);
+      --warning: #b45309;
+      --warning-soft: rgba(180, 83, 9, 0.13);
+      --error: #dc2626;
+      --error-soft: rgba(220, 38, 38, 0.11);
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0d131c;
+        --card: #131c29;
+        --content: #192434;
+        --border: #263549;
+        --border-soft: #1e2c3e;
+        --fg: #e6eef7;
+        --muted: #93a6bc;
+        --primary: #60a5fa;
+        --primary-fg: #0b1220;
+        --primary-soft: rgba(96, 165, 250, 0.16);
+        --success: #4ade80;
+        --success-soft: rgba(74, 222, 128, 0.14);
+        --warning: #fbbf24;
+        --warning-soft: rgba(251, 191, 36, 0.15);
+        --error: #f87171;
+        --error-soft: rgba(248, 113, 113, 0.15);
+        --shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #0d131c;
+      --card: #131c29;
+      --content: #192434;
+      --border: #263549;
+      --border-soft: #1e2c3e;
+      --fg: #e6eef7;
+      --muted: #93a6bc;
+      --primary: #60a5fa;
+      --primary-fg: #0b1220;
+      --primary-soft: rgba(96, 165, 250, 0.16);
+      --success: #4ade80;
+      --success-soft: rgba(74, 222, 128, 0.14);
+      --warning: #fbbf24;
+      --warning-soft: rgba(251, 191, 36, 0.15);
+      --error: #f87171;
+      --error-soft: rgba(248, 113, 113, 0.15);
+      --shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    svg text { font-family: var(--font-sans); }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.92em;
+      background: var(--content);
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border-soft);
+    }
+    .mono { font-family: var(--font-mono); }
+
+    /* Sticky header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .header-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .home-link {
+      font-size: 12px;
+      color: var(--muted);
+      text-decoration: none;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      white-space: nowrap;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .home-link:hover { border-color: var(--primary); color: var(--primary); }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .nav-pill, .theme-btn {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background-color 0.15s;
+    }
+    .nav-pill:hover, .theme-btn:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+
+    /* Main layout */
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 24px 16px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+    .subcard {
+      background: var(--content);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 14px;
+    }
+
+    /* Badges */
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .badge {
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--muted);
+    }
+    .badge-primary {
+      background: var(--primary-soft);
+      border-color: transparent;
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(20px, 3vw, 26px);
+      line-height: 1.35;
+      font-weight: 800;
+    }
+    h2 {
+      margin: 0;
+      font-size: 18px;
+      line-height: 1.35;
+      font-weight: 700;
+    }
+    h3 {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.4;
+      font-weight: 700;
+    }
+    .lead { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+    .muted { color: var(--muted); }
+    .txt-primary { color: var(--primary); }
+    .txt-success { color: var(--success); }
+    .txt-warning { color: var(--warning); }
+    .txt-error { color: var(--error); }
+
+    /* Grids */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .grid-12 {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .col-5 { grid-column: span 5 / span 5; }
+    .col-7 { grid-column: span 7 / span 7; }
+
+    @media (max-width: 860px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2, .grid-12 { grid-template-columns: 1fr; }
+      .col-5, .col-7 { grid-column: span 1 / span 1; }
+    }
+
+    .kpi-label { font-size: 12px; color: var(--muted); }
+    .kpi-val { font-size: 18px; font-weight: 800; margin: 3px 0; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+
+    /* Section headers */
+    .sec { scroll-margin-top: 68px; display: flex; flex-direction: column; gap: 16px; }
+    .sec-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .sec-title-wrap { display: flex; align-items: center; gap: 10px; }
+    .sec-num {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: var(--primary-fg);
+      font-size: 12px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .sec-sub { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+
+    /* KV list */
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 0;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 12.5px;
+    }
+    .kv-row:last-child { border-bottom: none; }
+    .kv-val { font-weight: 600; text-align: right; }
+
+    /* Callouts */
+    .callout {
+      border-radius: 9px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .callout-warn {
+      background: var(--warning-soft);
+      border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+    }
+    .callout-error {
+      background: var(--error-soft);
+      border: 1px solid color-mix(in srgb, var(--error) 45%, transparent);
+    }
+    .callout-success {
+      background: var(--success-soft);
+      border: 1px solid color-mix(in srgb, var(--success) 40%, transparent);
+    }
+
+    /* Tabs & buttons */
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .stage-tab, .ctrl-btn {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .stage-tab[aria-selected="true"],
+    .ctrl-btn[aria-pressed="true"] {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+    .stage-tab[aria-selected="false"]:hover,
+    .ctrl-btn[aria-pressed="false"]:hover {
+      color: var(--fg);
+      border-color: var(--primary);
+    }
+    .primary-btn {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: none;
+      background: var(--primary);
+      color: var(--primary-fg);
+      cursor: pointer;
+    }
+    .primary-btn:hover { opacity: 0.92; }
+
+    /* Stage card header */
+    .stage-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .stage-tag {
+      font-size: 12px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 5px;
+      margin-right: 6px;
+    }
+    .tag-blue { background: var(--primary-soft); color: var(--primary); }
+    .tag-red { background: var(--error-soft); color: var(--error); }
+    .tag-amber { background: var(--warning-soft); color: var(--warning); }
+    .tag-green { background: var(--success-soft); color: var(--success); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      padding: 8px 8px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .num-col { text-align: right; font-family: var(--font-mono); }
+    .row-red { background: color-mix(in srgb, var(--error) 6%, transparent); }
+    .row-amber { background: color-mix(in srgb, var(--warning) 7%, transparent); }
+    .row-blue { background: color-mix(in srgb, var(--primary) 7%, transparent); }
+
+    /* Bars */
+    .bar-track {
+      height: 12px;
+      width: 100%;
+      border-radius: 6px;
+      background: var(--card);
+      border: 1px solid var(--border-soft);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 6px;
+      transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
+    }
+    .bar-row { margin-bottom: 10px; font-size: 12px; }
+    .bar-head { display: flex; justify-content: space-between; margin-bottom: 4px; }
+
+    /* Lists */
+    .clean-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+    .clean-list li { display: flex; align-items: flex-start; gap: 8px; }
+    .pill-ok {
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 4px;
+      background: var(--success-soft);
+      color: var(--success);
+    }
+    .bullet-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+
+    .svg-scroll { overflow-x: auto; }
+    .svg-scroll svg { display: block; width: 100%; height: auto; }
+    .hidden { display: none !important; }
+
+    /* Warning flex banner */
+    .warn-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .warn-pill {
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: var(--error);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Sticky Top Navigation (includes integrated data-explainer-home back link) -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <a data-explainer-home href="../?category=code" class="home-link">← 代码讲解目录</a>
+        <span class="brand-title">Qwen4Exp 分块 Prefill 精度异常图鉴</span>
+      </div>
+      <nav class="nav-bar" aria-label="章节导航">
+        <a href="#sec-scene" class="nav-pill">1. 发现场景</a>
+        <a href="#sec-investigation" class="nav-pill">2. 实验排查</a>
+        <a href="#sec-conclusion" class="nav-pill">3. 最终结论</a>
+        <a href="#sec-knowledge" class="nav-pill">4. 核心知识点</a>
+        <button id="theme-toggle" class="theme-btn" type="button" onclick="toggleTheme()" aria-label="切换明暗主题">🌓 切换主题</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- Hero Banner -->
+    <section class="card">
+      <div class="badges">
+        <span class="badge badge-primary">2026-12-21 至 2026-12-22</span>
+        <span class="badge">133 号机 · Ascend A3 · TP4 / PP1 / EP</span>
+        <span class="badge">Qwen4Exp (Qwen3.8-Flash-Next · 48 层 W4A8C8)</span>
+        <span class="badge">vLLM 82a2e12f8 · vLLM-Ascend b8b08b0d2 + PR #27502</span>
+      </div>
+      <h1>
+        为什么 temperature=0、固定种子，首 token 仍会在 <span class="txt-primary">“7”</span> 与 <span class="txt-error">“EOS”</span> 之间反复翻转？
+      </h1>
+      <p class="lead">
+        按<strong>发现问题的场景 → 四阶段实验排查 → 最终结论与验收 → 涉及到的底层知识点</strong>顺序，图文并茂串联 463+ 条核心对照与独立通信微基准，彻底厘清两类独立数值根因以及 PR #27502 / 外部 KV 池的真实边界。
+      </p>
+      <div class="kpi-grid">
+        <div class="subcard">
+          <div class="kpi-label">已实锤的独立根因</div>
+          <div class="kpi-val">2 类机制</div>
+          <div class="kpi-sub">AllReduce 抖动 + 投影舍入</div>
+        </div>
+        <div class="subcard">
+          <div class="kpi-label">消除重复波动验证</div>
+          <div class="kpi-val txt-success">50/50 &amp; 15/15</div>
+          <div class="kpi-sub">开 strict 后组内 Top-5 唯一</div>
+        </div>
+        <div class="subcard">
+          <div class="kpi-label">跨分块首差临界距离</div>
+          <div class="kpi-val txt-warning">5.17 × 10⁻⁸</div>
+          <div class="kpi-sub">L0 门控第 581 行距 BF16 中点</div>
+        </div>
+        <div class="subcard">
+          <div class="kpi-label">手术级替换状态对齐</div>
+          <div class="kpi-val txt-primary">2,120 / 2,120</div>
+          <div class="kpi-sub">488 边界 + 1,632 尾部指纹</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- CHAPTER 1: 发现问题的场景 -->
+    <!-- ================================================================ -->
+    <section id="sec-scene" class="sec">
+      <div class="sec-top">
+        <div class="sec-title-wrap">
+          <span class="sec-num">01</span>
+          <div>
+            <h2>发现问题的场景：PR #27502 回归验证中的诡异首 token 翻转</h2>
+            <p class="sec-sub">Layerwise Offload 共享 HBM 缓冲区 · 纯 Prefill（kv_producer）· 贪心确定性解码</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-12">
+        <div class="card col-5" style="display:flex;flex-direction:column;gap:12px;">
+          <h3>现场部署与复现用例</h3>
+          <div>
+            <div class="kv-row"><span class="muted">发现契机</span><span class="kv-val">验证 PR #27502（Layerwise Offload 禁本地 APC）</span></div>
+            <div class="kv-row"><span class="muted">模型与设备</span><span class="kv-val">Qwen4Exp（48层 W4A8C8），单机 A3，TP4/PP1/EP</span></div>
+            <div class="kv-row"><span class="muted">池化与调度</span><span class="kv-val">Mooncake/MemCache，4 共享缓冲，Chunked Prefill</span></div>
+            <div class="kv-row"><span class="muted">主测试输入</span><span class="kv-val">16,396 token 合成文本（要求复述口令 739251）</span></div>
+            <div class="kv-row"><span class="muted">确定性约束</span><span class="kv-val mono">max_tokens=1, temp=0, seed=1024</span></div>
+          </div>
+          <div class="callout callout-warn">
+            <strong class="txt-warning">为什么第一时间怀疑缓存与 #27502？</strong><br />
+            在隔壁 GLM-5.3 上，PR #27502 刚刚靠“关闭本地 APC 查询”修好了 MemCache 静默错答（19/19 通过）。切到 Qwen4Exp 后，热回放本地命中明明已是 0、外部命中 16,128，但相同热请求连发 15 次却依然时而答 <code>7</code>、时而直接输出 <code>&lt;|im_end|&gt;</code>（EOS）。
+          </div>
+        </div>
+
+        <div class="card col-7" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
+          <div>
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:10px;">
+              <h3>实测现象：完全相同的热请求，15 次跑出 15 套分数</h3>
+              <span class="mono muted" style="font-size:12px;">Δ = logp(7) − logp(EOS)</span>
+            </div>
+            <div class="svg-scroll">
+              <svg viewBox="0 0 600 226" style="min-width:460px;" aria-label="问题复现场景示意图">
+                <text x="12" y="18" fill="var(--muted)" font-size="12" font-weight="600">输入序列（总长 16,396 tokens · 结尾: "Answer: "）</text>
+                <rect x="12" y="26" width="440" height="28" rx="5" fill="var(--primary-soft)" stroke="var(--primary)" />
+                <text x="232" y="44" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">外部池热命中前缀：16,128 tokens（本地命中 = 0）</text>
+                <rect x="456" y="26" width="84" height="28" rx="5" fill="var(--warning-soft)" stroke="var(--warning)" />
+                <text x="498" y="44" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">256</text>
+                <rect x="544" y="26" width="44" height="28" rx="5" fill="var(--error-soft)" stroke="var(--error)" />
+                <text x="566" y="44" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">12</text>
+
+                <line x1="300" y1="58" x2="300" y2="78" stroke="var(--border)" stroke-width="1.5" />
+                <polygon points="296,76 300,83 304,76" fill="var(--border)" />
+
+                <rect x="12" y="88" width="278" height="54" rx="7" fill="var(--content)" stroke="var(--success)" />
+                <text x="24" y="108" fill="var(--success)" font-size="12" font-weight="700">相邻请求 A（第 2 次）→ 选中 “7”</text>
+                <text x="24" y="128" fill="var(--fg)" font-size="12">logp(7)=−0.613  &gt;  logp(EOS)=−0.863（Δ=+0.250）</text>
+
+                <rect x="310" y="88" width="278" height="54" rx="7" fill="var(--content)" stroke="var(--error)" />
+                <text x="322" y="108" fill="var(--error)" font-size="12" font-weight="700">相邻请求 B（第 3 次）→ 选中 EOS</text>
+                <text x="322" y="128" fill="var(--fg)" font-size="12">logp(7)=−0.834  &lt;  logp(EOS)=−0.709（Δ=−0.125）</text>
+
+                <text x="12" y="166" fill="var(--muted)" font-size="12" font-weight="600">默认 HCCL 下 Mooncake 15 次热回放的 Δ 分布（8 次 7 / 7 次 EOS，15 套不同分数）：</text>
+                <line x1="28" y1="194" x2="572" y2="194" stroke="var(--border)" stroke-width="1.5" />
+                <!-- [-2.0, +1.6] => 3.6 span over 544px => 151.1px/unit; zero at 28+302=330 -->
+                <line x1="330" y1="174" x2="330" y2="214" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 3" />
+                <text x="330" y="224" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">Δ = 0 翻转线</text>
+                <rect x="66" y="186" width="415" height="16" rx="8" fill="var(--error-soft)" stroke="var(--error)" stroke-width="1.2" />
+                <circle cx="66" cy="194" r="4" fill="var(--error)" />
+                <circle cx="481" cy="194" r="4" fill="var(--success)" />
+                <text x="66" y="181" text-anchor="start" fill="var(--error)" font-size="12" font-weight="600">最小 −1.750 (EOS)</text>
+                <text x="481" y="181" text-anchor="end" fill="var(--success)" font-size="12" font-weight="600">最大 +1.000 (7)</text>
+              </svg>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);border-top:1px solid var(--border-soft);padding-top:10px;">
+            <strong>初始三大排查假设：</strong>① PR #27502 或外部池 KV/状态搬运错误？ ② MTP 推测解码干扰？ ③ GDN/Mamba 状态精度（BF16 截断）或 Chunked Prefill 算子 Bug？
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- CHAPTER 2: 实验排查问题（4 阶段） -->
+    <!-- ================================================================ -->
+    <section id="sec-investigation" class="sec">
+      <div class="sec-top">
+        <div class="sec-title-wrap">
+          <span class="sec-num">02</span>
+          <div>
+            <h2>实验排查全过程：四步剥洋葱定位双根因</h2>
+            <p class="sec-sub">可点击右侧按钮聚焦单一阶段，或顺序通览 463+ 条核心对照与独立微基准证据</p>
+          </div>
+        </div>
+        <div class="btn-group" role="tablist">
+          <button class="stage-tab" aria-selected="true" onclick="filterStage('all', this)">显示全部 4 步</button>
+          <button class="stage-tab" aria-selected="false" onclick="filterStage('s1', this)">步 1 · 排除外围</button>
+          <button class="stage-tab" aria-selected="false" onclick="filterStage('s2', this)">步 2 · 抓归约抖动</button>
+          <button class="stage-tab" aria-selected="false" onclick="filterStage('s3', this)">步 3 · 追跨分块差</button>
+          <button class="stage-tab" aria-selected="false" onclick="filterStage('s4', this)">步 4 · 手术级反证</button>
+        </div>
+      </div>
+
+      <!-- STAGE 1 -->
+      <article id="card-s1" class="card">
+        <div class="stage-head">
+          <div><span class="stage-tag tag-blue">STAGE 1</span><h3 style="display:inline;">剥离外围干扰：排除 MTP、KV 池、APC 与 SSM 缓存精度</h3></div>
+          <span class="txt-success" style="font-size:12px;font-weight:600;">发现：无池无 APC 依然复现；整段稳定，分块就抖</span>
+        </div>
+        <div class="grid-12">
+          <div class="col-7 table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>实验组（无探针）</th>
+                  <th>实际计算步长</th>
+                  <th class="num-col">BF16 (7/EOS)</th>
+                  <th class="num-col">FP32 (7/EOS)</th>
+                  <th class="num-col">Top-5 分数种数</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>整段一次算完</strong></td>
+                  <td class="mono">16,396</td>
+                  <td class="num-col txt-success">10 / 0</td>
+                  <td class="num-col txt-success">10 / 0</td>
+                  <td class="num-col txt-success"><strong>1 / 1</strong></td>
+                </tr>
+                <tr class="row-red">
+                  <td><strong>三步分块（尾 12）</strong></td>
+                  <td class="mono">8,192 + 8,192 + 12</td>
+                  <td class="num-col txt-error">9 / 1</td>
+                  <td class="num-col txt-error">9 / 1</td>
+                  <td class="num-col txt-error"><strong>10 / 10</strong></td>
+                </tr>
+                <tr class="row-amber">
+                  <td><strong>三步分块（尾 268）</strong></td>
+                  <td class="mono">8,064 + 8,064 + 268</td>
+                  <td class="num-col">10 / 0</td>
+                  <td class="num-col">10 / 0</td>
+                  <td class="num-col txt-error"><strong>10 / 10</strong></td>
+                </tr>
+                <tr>
+                  <td>Mooncake 关 MTP</td>
+                  <td class="mono">命中16128 + 256 + 12</td>
+                  <td class="num-col txt-error">10 / 5</td>
+                  <td class="num-col muted">—</td>
+                  <td class="num-col txt-error">翻转未消除</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="col-5 subcard" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="font-size:12.5px;font-weight:700;">尾块=12 时，SSM 升级 FP32 依然大幅跨零</div>
+            <div class="svg-scroll">
+              <svg viewBox="0 0 360 120" aria-label="BF16与FP32分差波动对比">
+                <line x1="75" y1="92" x2="340" y2="92" stroke="var(--border)" stroke-width="1.2" />
+                <line x1="141" y1="8" x2="141" y2="98" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 3" />
+                <text x="141" y="114" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">Δ = 0</text>
+                <text x="75" y="114" text-anchor="middle" fill="var(--muted)" font-size="12">−1.0</text>
+                <text x="273" y="114" text-anchor="middle" fill="var(--muted)" font-size="12">+2.0</text>
+                <text x="340" y="114" text-anchor="middle" fill="var(--muted)" font-size="12">+3.0</text>
+
+                <text x="68" y="34" text-anchor="end" fill="var(--fg)" font-size="12" font-weight="600">BF16 SSM</text>
+                <rect x="100" y="21" width="215" height="18" rx="9" fill="var(--warning-soft)" stroke="var(--warning)" />
+                <text x="207" y="34" text-anchor="middle" fill="var(--fg)" font-size="12">−0.625 至 +2.625</text>
+
+                <text x="68" y="69" text-anchor="end" fill="var(--fg)" font-size="12" font-weight="600">FP32 SSM</text>
+                <rect x="108" y="56" width="199" height="18" rx="9" fill="var(--primary-soft)" stroke="var(--primary)" />
+                <text x="207" y="69" text-anchor="middle" fill="var(--fg)" font-size="12">−0.500 至 +2.500</text>
+              </svg>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--muted);">
+              交换卡组、补测尾块 <code>63/64/65/128/256</code>、逐 rank 检查卷积/SSM 跨步读写及切换 GDN 后端后，波动依然存在——排除“64 对齐”与“跨步脏读”假说。
+            </p>
+          </div>
+        </div>
+      </article>
+
+      <!-- STAGE 2 -->
+      <article id="card-s2" class="card">
+        <div class="stage-head">
+          <div><span class="stage-tag tag-red">STAGE 2</span><h3 style="display:inline;">锁定根因 ①：两条短张量 BF16 AllReduce 非确定性路径</h3></div>
+          <span class="txt-success" style="font-size:12px;font-weight:600;">一招锁死：HCCL_DETERMINISTIC=strict</span>
+        </div>
+        <div class="grid-12">
+          <div class="col-7 subcard" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="font-size:12.5px;font-weight:700;">第 0 层末步（T=12）逐 rank 指纹：发现隐藏的 MoE 共享专家绕过路径</div>
+            <div class="svg-scroll">
+              <svg viewBox="0 0 476 244" style="min-width:410px;" aria-label="两条BF16 AllReduce路径">
+                <rect x="6" y="8" width="110" height="44" rx="6" fill="var(--card)" stroke="var(--border)" />
+                <text x="61" y="27" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">Attention out_proj</text>
+                <text x="61" y="43" text-anchor="middle" fill="var(--success)" font-size="12">输入 1, 1, 1, 1</text>
+
+                <line x1="116" y1="30" x2="142" y2="30" stroke="var(--border)" stroke-width="1.5" />
+                <polygon points="142,26 149,30 142,34" fill="var(--border)" />
+
+                <rect x="150" y="6" width="166" height="48" rx="6" fill="var(--error-soft)" stroke="var(--error)" stroke-width="1.4" />
+                <text x="233" y="26" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">路径 ① BF16 AllReduce</text>
+                <text x="233" y="43" text-anchor="middle" fill="var(--fg)" font-size="12">NPUCommunicator.all_reduce</text>
+
+                <line x1="316" y1="30" x2="342" y2="30" stroke="var(--error)" stroke-width="1.5" />
+                <polygon points="342,26 349,30 342,34" fill="var(--error)" />
+
+                <rect x="350" y="8" width="120" height="44" rx="6" fill="var(--card)" stroke="var(--error)" />
+                <text x="410" y="27" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">输出分裂</text>
+                <text x="410" y="43" text-anchor="middle" fill="var(--fg)" font-size="12">2, 2, 3, 2 (T=12)</text>
+
+                <line x1="61" y1="52" x2="61" y2="88" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="3 2" />
+                <text x="72" y="75" fill="var(--muted)" font-size="12">固定路径 ① 后 MoE 输入已稳定 (1,1,1,1)，输出仍分叉 ↓</text>
+
+                <rect x="6" y="90" width="110" height="48" rx="6" fill="var(--card)" stroke="var(--border)" />
+                <text x="61" y="110" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">MoE 入口</text>
+                <text x="61" y="127" text-anchor="middle" fill="var(--success)" font-size="12">输入 1, 1, 1, 1</text>
+
+                <path d="M116,105 L134,105 L134,98 L150,98" fill="none" stroke="var(--success)" stroke-width="1.5" />
+                <rect x="150" y="80" width="320" height="36" rx="6" fill="var(--success-soft)" stroke="var(--success)" />
+                <text x="310" y="102" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="600">MC2 路由专家：输出逐位稳定（4 rank 均为 1,1,1,1）</text>
+
+                <path d="M116,122 L134,122 L134,158 L150,158" fill="none" stroke="var(--error)" stroke-width="1.5" />
+                <rect x="150" y="128" width="166" height="60" rx="6" fill="var(--error-soft)" stroke="var(--error)" stroke-width="1.4" />
+                <text x="233" y="147" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">路径 ② 共享专家归约</text>
+                <text x="233" y="163" text-anchor="middle" fill="var(--fg)" font-size="12">直调 torch.dist.all_reduce</text>
+                <text x="233" y="179" text-anchor="middle" fill="var(--muted)" font-size="12">(绕过 NPUCommunicator!)</text>
+
+                <line x1="316" y1="158" x2="342" y2="158" stroke="var(--error)" stroke-width="1.5" />
+                <polygon points="342,154 349,158 342,162" fill="var(--error)" />
+
+                <rect x="350" y="133" width="120" height="50" rx="6" fill="var(--card)" stroke="var(--error)" />
+                <text x="410" y="153" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">再次分裂</text>
+                <text x="410" y="171" text-anchor="middle" fill="var(--fg)" font-size="12">3, 3, 3, 3</text>
+
+                <rect x="6" y="200" width="464" height="36" rx="6" fill="var(--success-soft)" stroke="var(--success)" />
+                <text x="238" y="222" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">
+                  共享专家改 AllGather 固定序相加 → MoE 输出 1,1,1,1，Δ 从 +1.125~+2.375 钉死 +1.500
+                </text>
+              </svg>
+            </div>
+          </div>
+
+          <div class="col-5 subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
+            <div>
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+                <span style="font-size:12.5px;font-weight:700;">独立裸跑 BF16 AllReduce [T, 2560]</span>
+                <div style="display:flex;gap:4px;">
+                  <button id="hccl-btn-default" class="ctrl-btn" aria-pressed="true" onclick="setHcclMode('default')">默认模式</button>
+                  <button id="hccl-btn-strict" class="ctrl-btn" aria-pressed="false" onclick="setHcclMode('strict')">strict 模式</button>
+                </div>
+              </div>
+              <p id="hccl-caption" style="margin:0 0 10px;font-size:12px;color:var(--muted);">
+                默认 HCCL 下，短张量（T=12/64/268）重复 30 次裂出多种位级输出；T=8,192 稳定为 1 种：
+              </p>
+
+              <div class="bar-row">
+                <div class="bar-head"><span class="mono"><strong>T = 12</strong> (30次)</span><span id="val-t12" class="mono txt-error"><strong>最多 6 种 (5,5,3,6)</strong></span></div>
+                <div class="bar-track"><div id="bar-t12" class="bar-fill" style="width:37.5%;background:var(--error);"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-head"><span class="mono"><strong>T = 64</strong> (30次)</span><span id="val-t64" class="mono txt-error"><strong>16 种 (16,16,16,16)</strong></span></div>
+                <div class="bar-track"><div id="bar-t64" class="bar-fill" style="width:100%;background:var(--error);"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-head"><span class="mono"><strong>T = 268</strong> (30次)</span><span id="val-t268" class="mono txt-error"><strong>6 种 (6,6,6,6)</strong></span></div>
+                <div class="bar-track"><div id="bar-t268" class="bar-fill" style="width:37.5%;background:var(--error);"></div></div>
+              </div>
+              <div class="bar-row" style="margin-bottom:0;">
+                <div class="bar-head"><span class="mono"><strong>T = 8,192</strong> (10次)</span><span id="val-t8192" class="mono txt-success"><strong>1 种 (1,1,1,1)</strong></span></div>
+                <div class="bar-track"><div id="bar-t8192" class="bar-fill" style="width:6.25%;background:var(--success);"></div></div>
+              </div>
+            </div>
+
+            <div style="background:var(--card);border:1px solid var(--border-soft);border-radius:8px;padding:10px;font-size:12px;color:var(--muted);">
+              <strong>整网与 Mooncake 验证：</strong>开 <code>HCCL_DETERMINISTIC=strict</code> 后，无池 5 组 50 次组内 Top-5 完全一致；Mooncake 15 次热回放从 <strong>8次7/7次EOS</strong> 收束为 <strong>15 次唯一 1 套分数（全输出 EOS，Δ=−0.125）</strong>。
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- STAGE 3 -->
+      <article id="card-s3" class="card">
+        <div class="stage-head">
+          <div><span class="stage-tag tag-amber">STAGE 3</span><h3 style="display:inline;">锁定根因 ②：前缀分块行数改变触发两处 BF16 投影临界舍入</h3></div>
+          <span class="txt-warning" style="font-size:12px;font-weight:600;">shared_expert_gate + GDN in_proj_ba</span>
+        </div>
+
+        <div class="grid-12">
+          <div class="col-5" style="display:flex;flex-direction:column;gap:10px;">
+            <div style="font-size:12.5px;font-weight:700;">1）线索：strict 下答案完全跟随冷算建前缀的分块方式</div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>前缀实际步长</th>
+                    <th class="num-col">热预算</th>
+                    <th style="text-align:center;">首字</th>
+                    <th class="num-col">Δ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-amber">
+                    <td class="mono">8064+8064+256+12</td>
+                    <td class="num-col">8K / 18K</td>
+                    <td style="text-align:center;" class="txt-warning"><strong>均 EOS</strong></td>
+                    <td class="num-col">−0.125</td>
+                  </tr>
+                  <tr class="row-blue">
+                    <td class="mono">16128+256+12</td>
+                    <td class="num-col">18K / 8K</td>
+                    <td style="text-align:center;" class="txt-primary"><strong>均 7</strong></td>
+                    <td class="num-col">+1.375</td>
+                  </tr>
+                  <tr>
+                    <td>无池小块 A</td>
+                    <td class="num-col">8064×2</td>
+                    <td style="text-align:center;" class="txt-warning"><strong>EOS</strong></td>
+                    <td class="num-col">−0.250</td>
+                  </tr>
+                  <tr>
+                    <td>无池大块 B</td>
+                    <td class="num-col">16128</td>
+                    <td style="text-align:center;" class="txt-primary"><strong>7</strong></td>
+                    <td class="num-col">+0.625</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--muted);">
+              逐层对齐核查发现：第 0 层 Attention 与路由专家（161,280 项专家 ID/权重及输出）<strong>逐位相同</strong>！首次分叉落在 <code>shared_expert_gate</code>，继续追到第 1 层锁定第二处投影 <code>in_proj_ba</code>（rank 0 上 <strong>27 / 387,072</strong> 个值随计算行数改变）。
+            </p>
+          </div>
+
+          <div class="col-7 subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:12.5px;">
+              <strong>2）显微镜：第 0 层 shared_expert_gate 第 581 行“针尖舍入”</strong>
+              <span class="mono txt-error"><strong>距中点 5.17 × 10⁻⁸</strong></span>
+            </div>
+            <div class="svg-scroll">
+              <svg viewBox="0 0 560 156" style="min-width:440px;" aria-label="第581行BF16临界舍入标尺">
+                <line x1="40" y1="64" x2="520" y2="64" stroke="var(--border)" stroke-width="2.5" />
+
+                <line x1="80" y1="48" x2="80" y2="80" stroke="var(--warning)" stroke-width="3" />
+                <text x="80" y="34" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">−0.490234375</text>
+                <text x="80" y="98" text-anchor="middle" fill="var(--muted)" font-size="12">相邻 BF16 刻度 A</text>
+
+                <line x1="280" y1="36" x2="280" y2="90" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 3" />
+                <text x="280" y="22" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">两个 BF16 值的精确中点 −0.4892578125</text>
+
+                <circle cx="274" cy="64" r="6" fill="var(--error)" />
+                <text x="280" y="110" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="600">FP64 重算真值 = −0.4892578642（距中点仅 5.17 × 10⁻⁸！）</text>
+
+                <line x1="480" y1="48" x2="480" y2="80" stroke="var(--primary)" stroke-width="3" />
+                <text x="480" y="34" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">−0.48828125</text>
+                <text x="480" y="98" text-anchor="middle" fill="var(--muted)" font-size="12">相邻 BF16 刻度 B</text>
+
+                <rect x="24" y="122" width="512" height="28" rx="6" fill="var(--card)" stroke="var(--border)" />
+                <text x="280" y="140" text-anchor="middle" fill="var(--muted)" font-size="12">
+                  16,128 标量有 7 个不同 → BF16 sigmoid 后剩第 581 行不同 → 该行 MoE 输出 1,373 元素变化 (max 0.0039)
+                </text>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- STAGE 4 -->
+      <article id="card-s4" class="card">
+        <div class="stage-head">
+          <div><span class="stage-tag tag-green">STAGE 4</span><h3 style="display:inline;">手术级反证：保留大块调度，仅替换两处投影计算行数</h3></div>
+          <span class="txt-success" style="font-size:12px;font-weight:600;">488 边界 + 1,632 尾部指纹 100% 对齐小块方案 A</span>
+        </div>
+
+        <div class="grid-12" style="align-items:center;">
+          <div class="col-7 subcard">
+            <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">大块 B（16,128+256+12）内部手术替换对照：Δ 变化一览</div>
+            <div class="svg-scroll">
+              <svg viewBox="0 0 530 180" style="min-width:420px;" aria-label="手术级替换实验Delta对照">
+                <line x1="254" y1="8" x2="254" y2="156" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 3" />
+                <text x="254" y="172" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">Δ = 0</text>
+
+                <text x="190" y="29" text-anchor="end" fill="var(--fg)" font-size="12">① B 原始大块</text>
+                <rect x="254" y="16" width="59" height="18" rx="4" fill="var(--primary)" fill-opacity="0.82" />
+                <text x="321" y="29" fill="var(--fg)" font-size="12" font-weight="600">+0.625 → 输出 7</text>
+
+                <text x="190" y="66" text-anchor="end" fill="var(--fg)" font-size="12">② 仅门控按 8064</text>
+                <rect x="254" y="53" width="208" height="18" rx="4" fill="var(--primary)" fill-opacity="0.6" />
+                <text x="468" y="66" fill="var(--fg)" font-size="12">+2.250 (7)</text>
+
+                <text x="190" y="103" text-anchor="end" fill="var(--fg)" font-size="12">③ 仅门控 8064+FP32</text>
+                <rect x="254" y="90" width="174" height="18" rx="4" fill="var(--primary)" fill-opacity="0.48" />
+                <text x="434" y="103" fill="var(--fg)" font-size="12">+1.875 (7)</text>
+
+                <text x="190" y="140" text-anchor="end" fill="var(--success)" font-size="12" font-weight="700">④ 门控 + in_proj_ba 同 8064</text>
+                <rect x="230" y="127" width="24" height="18" rx="4" fill="var(--warning)" />
+                <text x="262" y="140" fill="var(--success)" font-size="12" font-weight="700">−0.250 → 精准翻回 EOS（与 A 一致 ✓）</text>
+              </svg>
+            </div>
+          </div>
+
+          <div class="col-5" style="display:flex;flex-direction:column;gap:10px;">
+            <div class="callout callout-success">
+              <strong class="txt-success">实锤级指纹对齐（第 ④ 组 vs 小块方案 A）</strong>
+              <ul class="bullet-list">
+                <li><strong>488 组前缀边界状态</strong>全部一致（36 层卷积/SSM 状态、12 层主缓存及压缩索引缓存）；</li>
+                <li><strong>1,632 组尾部张量指纹</strong>全部一致；</li>
+                <li><strong>完整 Top-5 候选及分数</strong>与小块 A 逐位一致。</li>
+              </ul>
+            </div>
+            <div class="subcard" style="font-size:12px;color:var(--muted);">
+              <strong>边界提示：</strong>证明了“两处投影同时对齐”在该样例充分，尚未单独验证仅改 <code>in_proj_ba</code> 或两者同升 FP32 的通用效果；<code>8,064</code> 仅是本次对照值，非通用生产配置。
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- CHAPTER 3: 最终结论、波及范围与验收建议 -->
+    <!-- ================================================================ -->
+    <section id="sec-conclusion" class="sec">
+      <div class="sec-top">
+        <div class="sec-title-wrap">
+          <span class="sec-num">03</span>
+          <div>
+            <h2>最终结论、清白名单、波及范围与三项验收</h2>
+            <p class="sec-sub">严守证据边界：稳定性 ≠ 任务准确率，本问题独立于 PR #27502 跟踪</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+          <h3>✅ 已实锤的两类根因</h3>
+          <div class="callout callout-error">
+            <strong class="txt-error">根因 ①：短张量 BF16 AllReduce 非确定性</strong><br />
+            在 Attention <code>out_proj</code> 与 MoE 共享专家（绕过封装直调 <code>torch.distributed.all_reduce</code>）两条路径同时触发。开启 <code>HCCL_DETERMINISTIC=strict</code> 可彻底消除重复波动。
+          </div>
+          <div class="callout callout-warn">
+            <strong class="txt-warning">根因 ②：前缀行数改变导致两处 BF16 投影舍入分叉</strong><br />
+            <code>shared_expert_gate</code>（第 581 行距 BF16 中点仅 5.17e-8）与 GDN <code>in_proj_ba</code>（第 1 层 27 处值随行数变化）叠加放大，导致 8064×2 与 16128 稳定输出相反首 token。
+          </div>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+          <h3>🛡️ 已洗清的嫌疑与 PR #27502 关系</h3>
+          <ul class="clean-list">
+            <li><span class="pill-ok">排除</span><span><strong>PR #27502 与外部 KV 池</strong>：无池关闭 APC 同样复现两类问题；热回放本地命中 0、外部 16,128，现有证据不足以归因于 KV 搬运错误，保留 #27502 修复。</span></li>
+            <li><span class="pill-ok">排除</span><span><strong>MTP / SSM 精度 / 跨步读写 / 64 对齐</strong>：关 MTP、升 FP32 SSM、换 GDN 后端、补测对齐尾块均不能消除波动。</span></li>
+            <li><span class="pill-ok">排除</span><span><strong>MC2 路由专家</strong>：固定上游归约后输出逐位稳定（1,1,1,1），大块走 AllToAllV 也与小块逐位一致。</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout callout-error warn-banner">
+        <span class="warn-pill">核心警示</span>
+        <div style="flex:1;min-width:240px;">
+          <strong>“稳定复现”绝不等于“修复成功”！</strong>开启 <code>strict</code> 后，Mooncake 热回放虽然从“乱跳”变成了 15/15 稳定输出 <code>EOS</code>（Δ=−0.125），但稳定输出 EOS 仍可能不符合任务预期。必须将<strong>重复性、跨分块一致性、任务准确率</strong>分开验收。
+        </div>
+      </div>
+
+      <div class="grid-12">
+        <div class="card col-7 table-wrap">
+          <h3 style="margin-bottom:10px;">源码复核：波及模型范围</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>模型家族</th>
+                <th>shared_expert_gate</th>
+                <th>GDN in_proj_ba</th>
+                <th>验证状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Qwen4Exp / Qwen3.8-Flash-Next</strong></td>
+                <td class="txt-error"><strong>使用</strong></td>
+                <td class="txt-error"><strong>使用</strong></td>
+                <td class="txt-success"><strong>已实测定位</strong></td>
+              </tr>
+              <tr>
+                <td>Qwen3-Next、Qwen3.5-MoE</td>
+                <td class="txt-warning">共享专家启用时使用</td>
+                <td class="txt-warning">使用</td>
+                <td class="muted">源码复用，待实测</td>
+              </tr>
+              <tr>
+                <td>Qwen3.5-Dense</td>
+                <td class="muted">无 MoE 门控</td>
+                <td class="txt-warning">使用</td>
+                <td class="muted">仅核对源码</td>
+              </tr>
+              <tr>
+                <td>Qwen3-MoE</td>
+                <td class="muted">取决于配置</td>
+                <td class="muted">未见该投影</td>
+                <td class="muted">仅核对源码</td>
+              </tr>
+              <tr>
+                <td>GLM5Next</td>
+                <td class="muted">未见同名门控</td>
+                <td class="muted">独立 KDA 实现</td>
+                <td class="muted">不可外推至 GLM-5.3</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card col-5" style="display:flex;flex-direction:column;gap:10px;">
+          <h3>下一步三项独立验收</h3>
+          <div class="subcard">
+            <div class="txt-primary" style="font-size:12.5px;font-weight:700;">1. 重复性验收</div>
+            <div class="muted" style="font-size:12px;margin-top:3px;">以 <code>HCCL_DETERMINISTIC=strict</code> 为对照，记录完整 Top-5、首 token 及<strong>首 token 延迟开销</strong>（当前尚未实测性能代价）。</div>
+          </div>
+          <div class="subcard">
+            <div class="txt-warning" style="font-size:12.5px;font-weight:700;">2. 跨分块一致性验收</div>
+            <div class="muted" style="font-size:12px;margin-top:3px;">评估两处投影采用<strong>高精度（FP32）或固定形状计算</strong>在多尾块、多输入及 Mooncake 热命中下的前缀状态、分差与吞吐量。</div>
+          </div>
+          <div class="subcard">
+            <div class="txt-success" style="font-size:12.5px;font-weight:700;">3. 任务准确率验收</div>
+            <div class="muted" style="font-size:12px;margin-top:3px;">引入标准答案集与高精度参考对比，防止把“稳定答错”计作修复成功，并与 PR #27502 分开跟踪。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- CHAPTER 4: 涉及到的核心知识点 -->
+    <!-- ================================================================ -->
+    <section id="sec-knowledge" class="sec">
+      <div class="sec-top">
+        <div class="sec-title-wrap">
+          <span class="sec-num">04</span>
+          <div>
+            <h2>涉及到的 5 个核心底层知识点（交互式图解）</h2>
+            <p class="sec-sub">动手点按与拖动，彻底吃透精度定位背后的浮点计算、多卡通信与混合架构原理</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Knowledge 1 -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 1</div>
+            <h3>两种精度问题的本质差异：固定偏差（打偏但稳） vs 非确定性波动（手在抖）</h3>
+          </div>
+          <button class="primary-btn" type="button" onclick="simulateShots()">🎯 模拟再跑 10 次</button>
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);">
+          排查精度异常的第一步就是先分清这两类现象：<strong>相同条件连跑 10 次纹丝不动、只有换分块才变</strong>，属于确定性的计算/舍入顺序偏差（本次根因 ②）；<strong>一字不改连跑 10 次给出 10 套分数</strong>，一定存在并发归约顺序浮动或竞态（本次根因 ①）。
+        </p>
+        <div class="grid-2">
+          <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <strong class="txt-warning">A. 跨分块固定偏差（开 strict 后）</strong>
+              <span class="mono muted">10 次 → 1 套分数</span>
+            </div>
+            <div class="svg-scroll"><svg id="svg-target-det" viewBox="0 0 360 124"></svg></div>
+            <div class="muted" style="font-size:12px;">10 枪全打在同一个弹孔；但换分块（8064×2 vs 16128）后准星整体偏移，从选 7 偏到选 EOS。</div>
+          </div>
+          <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <strong class="txt-error">B. 非确定性波动（默认 HCCL 尾块）</strong>
+              <span id="jitter-stat" class="mono muted">10 次 → 10 套分数</span>
+            </div>
+            <div class="svg-scroll"><svg id="svg-target-jit" viewBox="0 0 360 124"></svg></div>
+            <div class="muted" style="font-size:12px;">条件完全不变，每次归约累加顺序浮动导致弹着点满靶乱飞，越过 Δ=0 线即翻转首 token。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Knowledge 2 -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 2</div>
+            <h3>logprob、分差 Δ 与“为什么微小扰动能掀翻贪心解码？”</h3>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <label for="delta-slider" class="muted">拖动分差扰动：</label>
+            <input id="delta-slider" type="range" min="-150" max="150" value="25" style="width:150px;accent-color:var(--primary);" oninput="updateDeltaDemo()" />
+            <span id="delta-readout" class="mono" style="font-weight:700;min-width:70px;text-align:right;">Δ = +0.25</span>
+          </div>
+        </div>
+        <div class="grid-12" style="align-items:center;">
+          <div class="col-7 subcard" style="display:flex;flex-direction:column;gap:10px;">
+            <div class="bar-row" style="margin:0;">
+              <div class="bar-head"><strong>候选 1：数字 “7” (ID 22)</strong><span id="prob-7-txt" class="mono"><strong>logp = −0.58 · 56.2%</strong></span></div>
+              <div class="bar-track" style="height:14px;"><div id="bar-prob-7" class="bar-fill" style="width:56%;background:var(--primary);"></div></div>
+            </div>
+            <div class="bar-row" style="margin:0;">
+              <div class="bar-head"><strong>候选 2：结束符 EOS (ID 248046)</strong><span id="prob-eos-txt" class="mono"><strong>logp = −0.83 · 43.8%</strong></span></div>
+              <div class="bar-track" style="height:14px;"><div id="bar-prob-eos" class="bar-fill" style="width:44%;background:var(--warning);"></div></div>
+            </div>
+            <div id="greedy-result" style="border-radius:7px;padding:8px 10px;font-size:12.5px;font-weight:700;"></div>
+          </div>
+          <div class="col-5" style="font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:8px;">
+            <div><strong style="color:var(--fg);">对数概率（logprob）</strong>越接近 0 表示概率越大。<code>temperature=0</code> 只选第一名，不管领先多少。</div>
+            <div>本用例纯文本续写下两候选势均力敌（Δ 贴近 0）；换成对话模板后 <code>logp(7) ≈ −0.001</code> 优势极大，虽 32/32 都答 7，底层分数仍在抖——<strong>首 token 一致会掩盖数值波动</strong>，定位必须看 Top-5 logprob。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Knowledge 3 & 4 -->
+      <div class="grid-2">
+        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+          <div>
+            <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 3</div>
+            <h3>BF16 精度、GEMM 分块形状与“针尖舍入”</h3>
+          </div>
+          <div class="svg-scroll">
+            <svg viewBox="0 0 380 70" aria-label="BF16位宽结构">
+              <rect x="4" y="8" width="24" height="28" rx="4" fill="var(--error-soft)" stroke="var(--error)" />
+              <text x="16" y="26" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">1</text>
+              <text x="16" y="56" text-anchor="middle" fill="var(--muted)" font-size="12">符号</text>
+
+              <rect x="32" y="8" width="184" height="28" rx="4" fill="var(--primary-soft)" stroke="var(--primary)" />
+              <text x="124" y="26" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">8 bit 指数（同 FP32 范围）</text>
+              <text x="124" y="56" text-anchor="middle" fill="var(--muted)" font-size="12">大动态范围防溢出</text>
+
+              <rect x="220" y="8" width="156" height="28" rx="4" fill="var(--warning-soft)" stroke="var(--warning)" />
+              <text x="298" y="26" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">仅 7 bit 尾数（步长粗）</text>
+              <text x="298" y="56" text-anchor="middle" fill="var(--muted)" font-size="12">0.5 附近刻度差 ≈ 0.00195</text>
+            </svg>
+          </div>
+          <p style="margin:0;font-size:12.5px;color:var(--muted);">
+            <strong style="color:var(--fg);">为什么 8,064 行和 16,128 行结果不同？</strong> 底层 GEMM 根据矩阵行数 M 选择不同切分（tiling）和累加顺序，产生约 <code>10⁻⁷</code> 级差异。若某行（如第 581 行）真值恰好落在相邻两个 BF16 刻度的正中点（仅差 <code>5.17e-8</code>），极微差异就会把它推向相反刻度，经 48 层网络放大。
+          </p>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+          <div>
+            <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 4</div>
+            <h3>TP 多卡通信（HCCL AllReduce）的非确定性</h3>
+          </div>
+          <div class="svg-scroll">
+            <svg viewBox="0 0 380 78" aria-label="浮点加法不满足结合律">
+              <rect x="4" y="6" width="174" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+              <text x="91" y="25" text-anchor="middle" fill="var(--fg)" font-size="12">((R0 + R1) + R2) + R3</text>
+              <text x="190" y="26" text-anchor="middle" fill="var(--error)" font-size="15" font-weight="800">≠</text>
+              <rect x="202" y="6" width="174" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+              <text x="289" y="25" text-anchor="middle" fill="var(--fg)" font-size="12">(R0 + R2) + (R1 + R3)</text>
+              <rect x="4" y="45" width="372" height="28" rx="5" fill="var(--success-soft)" stroke="var(--success)" />
+              <text x="190" y="63" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">HCCL_DETERMINISTIC=strict：强制每次走固定归约顺序</text>
+            </svg>
+          </div>
+          <p style="margin:0;font-size:12.5px;color:var(--muted);">
+            <strong style="color:var(--fg);">浮点加法不满足结合律：</strong>TP4 下每层需把 4 卡局部结果做 AllReduce。短张量（12/64/268）走动态归约时累加顺序浮动，引发 BF16 末位跳动；长张量（8,192）走大包切分反而稳定。工程上还需提防直接调 <code>torch.distributed.all_reduce</code> 绕过统一封装的算子。
+          </p>
+        </div>
+      </div>
+
+      <!-- Knowledge 5 -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="txt-primary" style="font-size:12px;font-weight:700;">知识点 5</div>
+          <h3>Qwen4Exp 混合架构单层解剖：4 个关键定位点在网络中的精确坐标</h3>
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);">
+          Qwen4Exp 融合了 <strong>GDN 线性注意力（36 层）+ QSA 全注意力（12 层）+ MoE（MC2 路由专家 + 共享专家）</strong>。下图将本次查明的<strong>两处红框抖动点</strong>、<strong>两处黄框舍入点</strong>以及已核查稳定的绿框模块标在同一张单层数据流图上：
+        </p>
+        <div class="subcard svg-scroll">
+          <svg viewBox="0 0 864 202" style="min-width:700px;" aria-label="Qwen4Exp单层结构与根因标注">
+            <rect x="8" y="68" width="76" height="54" rx="6" fill="var(--card)" stroke="var(--border)" />
+            <text x="46" y="90" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">Layer 输入</text>
+            <text x="46" y="109" text-anchor="middle" fill="var(--muted)" font-size="12">[T, 2560]</text>
+
+            <line x1="84" y1="95" x2="108" y2="95" stroke="var(--border)" stroke-width="1.5" />
+            <polygon points="108,91 115,95 108,99" fill="var(--border)" />
+
+            <rect x="116" y="14" width="294" height="160" rx="8" fill="var(--card)" stroke="var(--border)" stroke-dasharray="4 3" />
+            <text x="128" y="32" fill="var(--muted)" font-size="12" font-weight="600">线性注意力 (GDN, 36层) / 全注意力 (QSA, 12层)</text>
+
+            <rect x="128" y="44" width="130" height="52" rx="6" fill="var(--warning-soft)" stroke="var(--warning)" stroke-width="1.5" />
+            <text x="193" y="65" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">in_proj_ba 投影</text>
+            <text x="193" y="83" text-anchor="middle" fill="var(--fg)" font-size="12">根因②b: 生成 g, beta</text>
+
+            <rect x="128" y="108" width="130" height="52" rx="6" fill="var(--content)" stroke="var(--success)" />
+            <text x="193" y="129" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">Conv + SSM 状态</text>
+            <text x="193" y="147" text-anchor="middle" fill="var(--muted)" font-size="12">读写已核查正常 ✓</text>
+
+            <line x1="258" y1="70" x2="280" y2="89" stroke="var(--border)" stroke-width="1.5" />
+            <line x1="258" y1="134" x2="280" y2="109" stroke="var(--border)" stroke-width="1.5" />
+
+            <rect x="282" y="64" width="116" height="66" rx="6" fill="var(--error-soft)" stroke="var(--error)" stroke-width="1.5" />
+            <text x="340" y="85" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">out_proj</text>
+            <text x="340" y="102" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">BF16 AllReduce</text>
+            <text x="340" y="119" text-anchor="middle" fill="var(--fg)" font-size="12">根因①a 抖动点</text>
+
+            <line x1="410" y1="95" x2="438" y2="95" stroke="var(--border)" stroke-width="1.5" />
+            <polygon points="438,91 445,95 438,99" fill="var(--border)" />
+
+            <rect x="446" y="14" width="324" height="160" rx="8" fill="var(--card)" stroke="var(--border)" stroke-dasharray="4 3" />
+            <text x="458" y="32" fill="var(--muted)" font-size="12" font-weight="600">MoE 混合专家模块 (Qwen3NextSparseMoeBlock)</text>
+
+            <rect x="460" y="44" width="296" height="40" rx="6" fill="var(--success-soft)" stroke="var(--success)" />
+            <text x="608" y="68" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">MC2 路由专家（Top-10 路由 + AllToAllV）：逐位稳定 ✓</text>
+
+            <rect x="460" y="98" width="144" height="62" rx="6" fill="var(--warning-soft)" stroke="var(--warning)" stroke-width="1.5" />
+            <text x="532" y="118" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">shared_expert_gate</text>
+            <text x="532" y="135" text-anchor="middle" fill="var(--fg)" font-size="12">根因②a: 标量门控</text>
+            <text x="532" y="151" text-anchor="middle" fill="var(--muted)" font-size="12">第581行 5.17e-8</text>
+
+            <line x1="604" y1="129" x2="622" y2="129" stroke="var(--border)" stroke-width="1.5" />
+            <polygon points="622,125 629,129 622,133" fill="var(--border)" />
+
+            <rect x="630" y="98" width="126" height="62" rx="6" fill="var(--error-soft)" stroke="var(--error)" stroke-width="1.5" />
+            <text x="693" y="118" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">共享专家归约</text>
+            <text x="693" y="135" text-anchor="middle" fill="var(--error)" font-size="12">根因①b 绕过点</text>
+            <text x="693" y="151" text-anchor="middle" fill="var(--muted)" font-size="12">torch.dist.all_reduce</text>
+
+            <line x1="770" y1="95" x2="790" y2="95" stroke="var(--border)" stroke-width="1.5" />
+            <polygon points="790,91 797,95 790,99" fill="var(--border)" />
+            <rect x="798" y="68" width="58" height="54" rx="6" fill="var(--card)" stroke="var(--primary)" />
+            <text x="827" y="90" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">下层</text>
+            <text x="827" y="109" text-anchor="middle" fill="var(--primary)" font-size="12">×48层</text>
+
+            <rect x="116" y="182" width="12" height="12" rx="2" fill="var(--error-soft)" stroke="var(--error)" />
+            <text x="134" y="193" fill="var(--muted)" font-size="12">红框：短张量 BF16 AllReduce 抖动点（开 strict 消除）</text>
+            <rect x="446" y="182" width="12" height="12" rx="2" fill="var(--warning-soft)" stroke="var(--warning)" />
+            <text x="464" y="193" fill="var(--muted)" font-size="12">黄框：矩阵行数敏感投影（跨分块舍入差异源）</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>数据来源：Qwen4Exp 分块 Prefill 首 token 不一致实验报告（2026-12-21 至 2026-12-22 · 133 号机 A3）</span>
+      <span>基线版本：vLLM 82a2e12f8 · vLLM-Ascend b8b08b0d2 + PR #27502</span>
+    </footer>
+  </main>
+
+  <script>
+    function toggleTheme() {
+      var root = document.documentElement;
+      var current = root.getAttribute('data-theme');
+      if (!current) {
+        current = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      root.setAttribute('data-theme', current === 'dark' ? 'light' : 'dark');
+    }
+
+    function filterStage(stage, btn) {
+      document.querySelectorAll('.stage-tab').forEach(function (b) {
+        b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+      });
+      ['s1', 's2', 's3', 's4'].forEach(function (id) {
+        var el = document.getElementById('card-' + id);
+        if (el) el.classList.toggle('hidden', stage !== 'all' && stage !== id);
+      });
+    }
+
+    function setHcclMode(mode) {
+      var isStrict = (mode === 'strict');
+      document.getElementById('hccl-btn-default').setAttribute('aria-pressed', !isStrict ? 'true' : 'false');
+      document.getElementById('hccl-btn-strict').setAttribute('aria-pressed', isStrict ? 'true' : 'false');
+
+      document.getElementById('hccl-caption').textContent = isStrict
+        ? '开启 HCCL_DETERMINISTIC=strict 后，所有长度（12 / 64 / 268 / 8192）输出全部收束为唯一 1 种：'
+        : '默认 HCCL 下，短张量（T=12/64/268）重复 30 次裂出多种位级输出；T=8,192 稳定为 1 种：';
+
+      var data = isStrict
+        ? [
+            { id: 't12', w: '6.25%', txt: '1 种 (1,1,1,1)', ok: true },
+            { id: 't64', w: '6.25%', txt: '1 种 (1,1,1,1)', ok: true },
+            { id: 't268', w: '6.25%', txt: '1 种 (1,1,1,1)', ok: true },
+            { id: 't8192', w: '6.25%', txt: '1 种 (1,1,1,1)', ok: true }
+          ]
+        : [
+            { id: 't12', w: '37.5%', txt: '最多 6 种 (5,5,3,6)', ok: false },
+            { id: 't64', w: '100%', txt: '16 种 (16,16,16,16)', ok: false },
+            { id: 't268', w: '37.5%', txt: '6 种 (6,6,6,6)', ok: false },
+            { id: 't8192', w: '6.25%', txt: '1 种 (1,1,1,1)', ok: true }
+          ];
+
+      data.forEach(function (d) {
+        var bar = document.getElementById('bar-' + d.id);
+        var val = document.getElementById('val-' + d.id);
+        bar.style.width = d.w;
+        bar.style.background = d.ok ? 'var(--success)' : 'var(--error)';
+        val.innerHTML = '<strong>' + d.txt + '</strong>';
+        val.style.color = d.ok ? 'var(--success)' : 'var(--error)';
+      });
+    }
+
+    function simulateShots() {
+      var detSvg = document.getElementById('svg-target-det');
+      var detPtsB = [], detPtsA = [];
+      for (var i = 0; i < 10; i++) {
+        var x = 128 + i * 23;
+        detPtsB.push(x + ',34');
+        detPtsA.push(x + ',82');
+      }
+      detSvg.innerHTML =
+        '<circle cx="54" cy="60" r="44" fill="none" stroke="var(--border)" stroke-width="1.2"/>' +
+        '<circle cx="54" cy="60" r="28" fill="none" stroke="var(--border)" stroke-width="1.2"/>' +
+        '<circle cx="54" cy="60" r="12" fill="none" stroke="var(--border)" stroke-width="1.2"/>' +
+        '<circle cx="72" cy="40" r="6" fill="var(--primary)" fill-opacity="0.9"/>' +
+        '<circle cx="38" cy="76" r="6" fill="var(--warning)" fill-opacity="0.9"/>' +
+        '<text x="54" y="118" text-anchor="middle" fill="var(--muted)" font-size="12">10枪重叠同一点</text>' +
+        '<line x1="120" y1="62" x2="352" y2="62" stroke="var(--error)" stroke-width="1.2" stroke-dasharray="4 3"/>' +
+        '<text x="120" y="56" fill="var(--error)" font-size="12">Δ=0</text>' +
+        '<polyline fill="none" stroke="var(--primary)" stroke-width="2" points="' + detPtsB.join(' ') + '"/>' +
+        '<polyline fill="none" stroke="var(--warning)" stroke-width="2" points="' + detPtsA.join(' ') + '"/>' +
+        '<text x="350" y="25" text-anchor="end" fill="var(--primary)" font-size="12" font-weight="600">大块B +0.625 (全7)</text>' +
+        '<text x="350" y="99" text-anchor="end" fill="var(--warning)" font-size="12" font-weight="600">小块A −0.250 (全EOS)</text>';
+
+      var jitSvg = document.getElementById('svg-target-jit');
+      var dots = '', poly = [], count7 = 0;
+      for (var j = 0; j < 10; j++) {
+        var delta = Math.random() * 2.2 - 1.0;
+        if (delta >= 0) count7++;
+        var dx = 54 + (Math.random() - 0.5) * 62;
+        var dy = 60 + (Math.random() - 0.5) * 62;
+        var col = delta >= 0 ? 'var(--primary)' : 'var(--error)';
+        dots += '<circle cx="' + dx.toFixed(1) + '" cy="' + dy.toFixed(1) + '" r="4.2" fill="' + col + '" fill-opacity="0.88"/>';
+        var sx = 128 + j * 23;
+        var sy = Math.max(18, Math.min(104, 62 - delta * 34));
+        poly.push(sx + ',' + sy.toFixed(1));
+      }
+      var circles = poly.map(function (p) {
+        var xy = p.split(',');
+        var c = parseFloat(xy[1]) <= 62 ? 'var(--primary)' : 'var(--error)';
+        return '<circle cx="' + xy[0] + '" cy="' + xy[1] + '" r="3.6" fill="' + c + '"/>';
+      }).join('');
+
+      jitSvg.innerHTML =
+        '<circle cx="54" cy="60" r="44" fill="none" stroke="var(--border)" stroke-width="1.2"/>' +
+        '<circle cx="54" cy="60" r="28" fill="none" stroke="var(--border)" stroke-width="1.2"/>' +
+        '<circle cx="54" cy="60" r="12" fill="none" stroke="var(--border)" stroke-width="1.2"/>' +
+        dots +
+        '<text x="54" y="118" text-anchor="middle" fill="var(--muted)" font-size="12">10枪满靶乱飞</text>' +
+        '<line x1="120" y1="62" x2="352" y2="62" stroke="var(--error)" stroke-width="1.2" stroke-dasharray="4 3"/>' +
+        '<text x="120" y="56" fill="var(--error)" font-size="12">Δ=0</text>' +
+        '<polyline fill="none" stroke="var(--muted)" stroke-width="1.6" points="' + poly.join(' ') + '"/>' +
+        circles +
+        '<text x="350" y="20" text-anchor="end" fill="var(--fg)" font-size="12" font-weight="600">本次: ' + count7 + ' 次 7 / ' + (10 - count7) + ' 次 EOS</text>';
+
+      document.getElementById('jitter-stat').textContent = '10 次 → ' + count7 + ' 次 7 / ' + (10 - count7) + ' 次 EOS';
+    }
+
+    function updateDeltaDemo() {
+      var v = parseInt(document.getElementById('delta-slider').value, 10) / 100;
+      var p7 = 1 / (1 + Math.exp(-v));
+      var pe = 1 - p7;
+      var lp7 = Math.log(p7);
+      var lpe = Math.log(pe);
+      var sign = v >= 0 ? '+' : '−';
+
+      document.getElementById('delta-readout').textContent = 'Δ = ' + sign + Math.abs(v).toFixed(2);
+      document.getElementById('prob-7-txt').innerHTML = '<strong>logp = ' + lp7.toFixed(2) + ' · ' + (p7 * 100).toFixed(1) + '%</strong>';
+      document.getElementById('prob-eos-txt').innerHTML = '<strong>logp = ' + lpe.toFixed(2) + ' · ' + (pe * 100).toFixed(1) + '%</strong>';
+      document.getElementById('bar-prob-7').style.width = (p7 * 100).toFixed(1) + '%';
+      document.getElementById('bar-prob-eos').style.width = (pe * 100).toFixed(1) + '%';
+
+      var res = document.getElementById('greedy-result');
+      if (v >= 0) {
+        res.textContent = 'temperature=0 贪心选中：数字 “7”（领先 Δ = +' + v.toFixed(2) + '）';
+        res.style.background = 'var(--primary-soft)';
+        res.style.color = 'var(--primary)';
+      } else {
+        res.textContent = 'temperature=0 贪心翻转：结束符 EOS（Δ = −' + Math.abs(v).toFixed(2) + '，直接提前结束！）';
+        res.style.background = 'var(--error-soft)';
+        res.style.color = 'var(--error)';
+      }
+    }
+
+    simulateShots();
+    updateDeltaDemo();
+  </script>
+</body>
+</html>
